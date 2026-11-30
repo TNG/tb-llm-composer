@@ -23,6 +23,8 @@ module.exports = (env, argv) => {
       reports: "./src/reports.ts",
       organiseConfirm: "./src/organiseConfirm.ts",
       summary: "./src/summaryPopup.ts",
+      workflowsEditor: "./src/workflowsEditor.ts",
+      workflowResults: "./src/workflowResults.ts",
     },
     output: {
       path: path.resolve(__dirname, buildFolder),

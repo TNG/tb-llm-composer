@@ -8,9 +8,10 @@ A Thunderbird extension enabling LLM support while writing E-Mails.
 - **Summarize** the current conversation thread.
 - **Sort a folder** by asking the LLM to classify each message into folders you configure.
 - **Generate a report** over your mailbox: the LLM searches your messages agentically and writes a report you can copy or save as `.txt`/`.md`.
+- **Run a workflow**: organise several folders (across accounts, all moves reviewed together) and then generate a series of reports, with one click.
 
 Compose, summarize and cancel are available while writing an email (see [Shortcuts](#shortcuts)).
-Folder sorting and reports are reached from the LLM Composer toolbar button.
+Folder sorting, reports and workflows are reached from the LLM Composer toolbar button.
 
 For step-by-step usage of each feature and a full settings reference, see the
 [User Guide](docs/USERGUIDE.md).

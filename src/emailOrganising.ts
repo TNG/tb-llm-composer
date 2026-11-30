@@ -55,18 +55,21 @@ export interface OrganisePlanEntry {
   proposedFolderIndex: number | null;
   /** True when a deterministic pre-filter rule claimed this email, so it never reached the LLM. */
   viaPreFilter: boolean;
+  /** Index into {@link OrganisePlan.sources}: the folder this email is organised from. */
+  sourceIndex: number;
 }
 
 /**
  * A proposed organisation the user confirms before anything moves. `resolvedFolders` (live MailFolder
  * objects, index-aligned with `folders`) is kept in the background only — the popup receives just the
- * serialisable `entries`, `folders`, and source name.
+ * serialisable `entries`, `folders`, and sources. A plan covers one source folder, or several once
+ * merged with {@link mergeOrganisePlans} (a workflow's combined review).
  */
 export interface OrganisePlan {
   entries: OrganisePlanEntry[];
   folders: OrganiseFolderOption[];
   resolvedFolders: Array<browser.folders.MailFolder | null>;
-  source: MoveSource | null;
+  sources: MoveSource[];
 }
 
 /** A confirmed assignment from the popup: which folder each message should go to (null = keep in place). */
@@ -252,6 +255,11 @@ export async function listAccountInfos(): Promise<AccountInfo[]> {
   return (await listAccounts()).map((a) => ({ id: a.id, name: a.name, type: a.type }));
 }
 
+/** Thunderbird's "Local Folders" pseudo-account ("none" in older APIs, "local" in MV3). */
+export function isLocalFoldersAccount(account: AccountInfo): boolean {
+  return account.type === "none" || account.type === "local";
+}
+
 /**
  * A resolver for many folder paths at once: each resolves in `preferredAccountId` if it exists there,
  * else in the first account that has it. Accounts are listed once and each account's folder tree is
@@ -414,7 +422,7 @@ interface PreparedOrganise {
   /** Effective organise system prompt, including the required answer format. */
   systemPrompt: string;
   resolvedFolders: Array<browser.folders.MailFolder | null>;
-  source: MoveSource | null;
+  source: MoveSource;
   /** Messages left for the LLM — those claimed by pre-filters are in `preFilterMatches` instead. */
   messages: MessageForOrganising[];
   /**
@@ -428,12 +436,15 @@ interface PreparedOrganise {
 }
 
 /**
- * Validate configuration, resolve destination folders, read the displayed folder's messages, and load
- * their (cleaned) bodies, then run the deterministic pre-filter rules so matched mail never reaches the
- * LLM. Throws with an actionable message for misconfiguration; returns null (after a notification) when
- * there is nothing to organise.
+ * Validate configuration, resolve destination folders, read `sourceFolder`'s messages, and load their
+ * (cleaned) bodies, then run the deterministic pre-filter rules so matched mail never reaches the LLM.
+ * Throws with an actionable message for misconfiguration; returns null (after a notification unless
+ * `quiet`) when there is nothing to organise.
  */
-async function prepareOrganise(): Promise<PreparedOrganise | null> {
+async function prepareOrganise(
+  sourceFolder: browser.folders.MailFolder | undefined,
+  quiet = false,
+): Promise<PreparedOrganise | null> {
   const options = await getPluginOptions();
   const rules = options.folderSortingRules ?? [];
   // A rule with an empty value would match nothing (or, for "does not contain", everything) — drop it.
@@ -444,8 +455,7 @@ async function prepareOrganise(): Promise<PreparedOrganise | null> {
   }
 
   // Rule paths carry no account, and paths like "/INBOX/Work" can exist in several accounts: resolve
-  // them in the displayed folder's account first so mail is never moved into another account.
-  const sourceFolder = await getActiveMailFolder();
+  // them in the source folder's account first so mail is never moved into another account.
   const resolveFolder = createFolderPathResolver();
   const resolveTarget = (path: string) => resolveFolder(path, sourceFolder?.accountId);
 
@@ -479,6 +489,9 @@ async function prepareOrganise(): Promise<PreparedOrganise | null> {
   if (!sourceFolder) {
     throw new Error("No folder is currently displayed. Open a mail folder first.");
   }
+  if (!sourceFolder.accountId || !sourceFolder.path) {
+    throw new Error("Could not resolve the folder to organise.");
+  }
 
   console.log("ORGANISE: displayedFolder raw:", JSON.stringify(sourceFolder));
 
@@ -492,7 +505,7 @@ async function prepareOrganise(): Promise<PreparedOrganise | null> {
   }
 
   if (allMessages.length === 0) {
-    await timedNotification("Organise Folder", "The folder is empty — nothing to organise.", 5000);
+    if (!quiet) await timedNotification("Organise Folder", "The folder is empty — nothing to organise.", 5000);
     return null;
   }
 
@@ -526,10 +539,11 @@ async function prepareOrganise(): Promise<PreparedOrganise | null> {
     messages.push(...built);
   }
 
-  const source: MoveSource | null =
-    sourceFolder.accountId && sourceFolder.path
-      ? { accountId: sourceFolder.accountId, path: sourceFolder.path, name: sourceFolder.name ?? sourceFolder.path }
-      : null;
+  const source: MoveSource = {
+    accountId: sourceFolder.accountId,
+    path: sourceFolder.path,
+    name: sourceFolder.name ?? sourceFolder.path,
+  };
 
   const preFilter = matchPreFilters(messages, preFilterRules);
 
@@ -657,7 +671,7 @@ export async function organiseCurrentFolder(
   abortSignal: AbortSignal,
   onProgress?: (percent: number) => void | Promise<void>,
 ): Promise<OrganiseResult> {
-  const prepared = await prepareOrganise();
+  const prepared = await prepareOrganise(await getActiveMailFolder());
   if (!prepared) {
     return { moved: 0, keptInPlace: 0, errors: 0, aborted: false };
   }
@@ -668,7 +682,7 @@ export async function organiseCurrentFolder(
     prepared.preFilterMatches,
     prepared.preFilterTargetPaths,
     prepared.resolvedPreFilterTargets,
-    source?.path,
+    source.path,
     abortSignal,
     messages.length,
   );
@@ -719,7 +733,7 @@ export async function organiseCurrentFolder(
       entriesChunk,
       classified.classifications,
       resolvedFolders,
-      source?.path,
+      source.path,
       abortSignal,
     );
     moved += chunkResult.moved;
@@ -746,7 +760,20 @@ export async function planOrganiseCurrentFolder(
   abortSignal: AbortSignal,
   onProgress?: (percent: number) => void | Promise<void>,
 ): Promise<OrganisePlan | null> {
-  const prepared = await prepareOrganise();
+  return planOrganiseFolder(await getActiveMailFolder(), abortSignal, onProgress);
+}
+
+/**
+ * Classify `sourceFolder`'s messages without moving anything (see {@link planOrganiseCurrentFolder}).
+ * `quiet` suppresses the "folder is empty" notification, for callers that summarise runs themselves.
+ */
+export async function planOrganiseFolder(
+  sourceFolder: browser.folders.MailFolder | undefined,
+  abortSignal: AbortSignal,
+  onProgress?: (percent: number) => void | Promise<void>,
+  quiet = false,
+): Promise<OrganisePlan | null> {
+  const prepared = await prepareOrganise(sourceFolder, quiet);
   if (!prepared) {
     return null;
   }
@@ -813,6 +840,7 @@ export async function planOrganiseCurrentFolder(
       subject: entry.subject,
       proposedFolderIndex: assignments.get(entry.refId) ?? null,
       viaPreFilter: false,
+      sourceIndex: 0,
     }));
 
   // Pre-filtered mail is listed too, pre-assigned to its rule's target, so the user sees (and can
@@ -825,21 +853,84 @@ export async function planOrganiseCurrentFolder(
       subject: match.entry.subject,
       proposedFolderIndex: match.targetPath === null ? null : (indexByPath.get(match.targetPath) ?? null),
       viaPreFilter: true,
+      sourceIndex: 0,
     }));
 
-  return { entries: [...preFilterEntries, ...entries], folders, resolvedFolders: planResolvedFolders, source };
+  return {
+    entries: [...preFilterEntries, ...entries],
+    folders,
+    resolvedFolders: planResolvedFolders,
+    sources: [source],
+  };
 }
 
-/** Apply the user-confirmed assignments from the confirmation popup and show a summary notification. */
+/**
+ * Combine several plans (one per source folder) into one for a single combined review. Sources are
+ * concatenated; destinations are de-duplicated per account + path (two sources in one account share
+ * them) and entries re-indexed into the merged lists.
+ */
+export function mergeOrganisePlans(plans: OrganisePlan[]): OrganisePlan {
+  const merged: OrganisePlan = { entries: [], folders: [], resolvedFolders: [], sources: [] };
+  const mergedIndexByKey = new Map<string, number>();
+  for (const plan of plans) {
+    const sourceOffset = merged.sources.length;
+    const folderIndexMap = plan.folders.map((folder, index) => {
+      const key = `${folder.accountId ?? ""}\u0000${folder.path}`;
+      let mergedIndex = mergedIndexByKey.get(key);
+      if (mergedIndex === undefined) {
+        mergedIndex = merged.folders.length;
+        mergedIndexByKey.set(key, mergedIndex);
+        merged.folders.push(folder);
+        merged.resolvedFolders.push(plan.resolvedFolders[index] ?? null);
+      }
+      return mergedIndex;
+    });
+    merged.sources.push(...plan.sources);
+    merged.entries.push(
+      ...plan.entries.map((entry) => ({
+        ...entry,
+        proposedFolderIndex: entry.proposedFolderIndex === null ? null : folderIndexMap[entry.proposedFolderIndex],
+        sourceIndex: entry.sourceIndex + sourceOffset,
+      })),
+    );
+  }
+  return merged;
+}
+
+/**
+ * Apply user-confirmed assignments, grouped by the source folder each email belongs to (looked up in
+ * `entries`), and return per-source tallies index-aligned with `sources`. Shows the summary
+ * notification unless `quiet`.
+ */
 export async function applyOrganisePlan(
   assignments: OrganiseAssignment[],
+  entries: OrganisePlanEntry[],
   resolvedFolders: Array<browser.folders.MailFolder | null>,
-  source: MoveSource | null,
+  sources: MoveSource[],
   abortSignal: AbortSignal,
-): Promise<OrganiseResult> {
-  const result = await executeMoves(assignments, resolvedFolders, source?.path, abortSignal);
-  await notifyOrganiseSummary(result);
-  return result;
+  quiet = false,
+): Promise<OrganiseResult[]> {
+  const sourceByMessageId = new Map(entries.map((entry) => [entry.messageId, entry.sourceIndex]));
+  const results: OrganiseResult[] = [];
+  for (const [sourceIndex, source] of sources.entries()) {
+    const sourceAssignments = assignments.filter((a) => (sourceByMessageId.get(a.messageId) ?? 0) === sourceIndex);
+    results.push(await executeMoves(sourceAssignments, resolvedFolders, source.path, abortSignal));
+  }
+  if (!quiet) await notifyOrganiseSummary(sumOrganiseResults(results));
+  return results;
+}
+
+/** Add up several runs' tallies (aborted if any was). */
+export function sumOrganiseResults(results: OrganiseResult[]): OrganiseResult {
+  return results.reduce(
+    (total, result) => ({
+      moved: total.moved + result.moved,
+      keptInPlace: total.keptInPlace + result.keptInPlace,
+      errors: total.errors + result.errors,
+      aborted: total.aborted || result.aborted,
+    }),
+    { moved: 0, keptInPlace: 0, errors: 0, aborted: false },
+  );
 }
 
 /** Show the standard end-of-run summary notification. */

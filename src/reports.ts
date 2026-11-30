@@ -1,4 +1,10 @@
-import { type AccountInfo, getAllFolderPaths, listAccountInfos, resolveFolderPath } from "./emailOrganising";
+import {
+  type AccountInfo,
+  getAllFolderPaths,
+  isLocalFoldersAccount,
+  listAccountInfos,
+  resolveFolderPath,
+} from "./emailOrganising";
 import type { AgenticProgress } from "./llmConnection";
 import { getPluginOptions } from "./optionsParams";
 import { rememberPopupSize } from "./popupSize";
@@ -6,6 +12,7 @@ import type { ReportRequest } from "./reportGeneration";
 import { renderReportHtml, stripCitations } from "./reportMarkdown";
 import { deletePrompt, getSavedPrompts, savePrompt } from "./reportPrompts";
 import { getButtonElement, getInputElement } from "./utils";
+import { getLastWorkflowResult } from "./workflows";
 
 const params = new URLSearchParams(window.location.search);
 const folderContext =
@@ -102,6 +109,7 @@ async function init(): Promise<void> {
   selectedAccountIds = new Set(hasStartAccount ? [startAccountId] : accounts.map((a) => a.id));
   // The launch folder is in a hidden account (Local Folders), so it cannot be the single-folder target.
   if (!hasStartAccount) folderOnlyPreferred = false;
+  const preloaded = await preloadWorkflowReport();
   updateScopeControls();
 
   folderOnlyInput.addEventListener("change", () => {
@@ -157,7 +165,35 @@ async function init(): Promise<void> {
     }
   });
 
-  setStatus("Ready.");
+  setStatus(preloaded ? "Workflow report loaded. Type a follow-up and click Create to refine it." : "Ready.");
+}
+
+/**
+ * When opened from the workflow results window (`?workflowReport=<index>`), take over that report: its
+ * scope becomes the window's scope and its text the first version, so Create refines it (the background
+ * rebuilds the conversation from the displayed text). Returns whether a report was loaded.
+ */
+async function preloadWorkflowReport(): Promise<boolean> {
+  const index = Number(params.get("workflowReport") ?? Number.NaN);
+  if (!Number.isInteger(index)) return false;
+  const entry = (await getLastWorkflowResult())?.reports[index];
+  if (!entry?.report) return false;
+
+  const { request } = entry;
+  daysInput.value = `${request.days}`;
+  const requested = request.accountIds?.filter((id) => accounts.some((a) => a.id === id)) ?? [];
+  selectedAccountIds = new Set(requested.length > 0 ? requested : accounts.map((a) => a.id));
+  folderOnlyPreferred = request.folderOnly && request.folder !== null;
+  if (request.folder) {
+    selectedFolder = { ...request.folder, name: request.folder.path };
+    if (selectedFolderNameEl) selectedFolderNameEl.textContent = request.folder.path;
+  }
+  pushReportVersion(entry.report);
+  hasReport = true;
+  newReportBtn.hidden = false;
+  if (refineControl) refineControl.hidden = false;
+  document.title = `${entry.title} — ${document.title}`;
+  return true;
 }
 
 /** Handle the finished report (or error/cancellation) pushed by the background. */
@@ -382,11 +418,6 @@ function accountRow(
   name.textContent = label;
   row.append(box, name);
   return row;
-}
-
-/** Thunderbird's "Local Folders" pseudo-account ("none" in older APIs, "local" in MV3). */
-function isLocalFoldersAccount(account: AccountInfo): boolean {
-  return account.type === "none" || account.type === "local";
 }
 
 /** Load the mail accounts, falling back to the background script if the direct API call fails. */

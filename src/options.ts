@@ -15,6 +15,7 @@ import {
   type PreFilterRule,
   type ThinkTagFeature,
 } from "./optionsParams";
+import { createPopupWindow } from "./popupSize";
 import { PRE_FILTER_FIELDS, PRE_FILTER_OPERATORS, toPreFilterField, toPreFilterOperator } from "./preFilters";
 import { getInputElement } from "./utils";
 
@@ -92,6 +93,13 @@ function mainEndpointControls(): EndpointControls {
 }
 
 document.addEventListener("DOMContentLoaded", restoreOptions);
+// Open the workflow editor as the same popup window as the toolbar entry (not a tab), so it
+// remembers its own size rather than the main window's.
+document.querySelector("#edit-workflows-link")?.addEventListener("click", (event) => {
+  event.preventDefault();
+  const url = new URL("workflows.html", location.href).href;
+  void createPopupWindow("workflows", url, 980, 760);
+});
 document.querySelector("#show_advanced_options")?.addEventListener("change", updateShowAdvancedOptions);
 document.querySelector("#url")?.addEventListener("change", updateUrl);
 document

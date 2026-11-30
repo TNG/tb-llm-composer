@@ -17,7 +17,7 @@ export interface PopupSize {
 }
 
 /** Identifies a popup so each window type remembers its own size. */
-export type PopupName = "report" | "organiseConfirm" | "summary";
+export type PopupName = "report" | "organiseConfirm" | "summary" | "workflows" | "workflowResults";
 
 const storageKey = (name: PopupName): string => `popupSize:${name}`;
 

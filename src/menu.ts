@@ -3,6 +3,7 @@ import Tab = browser.tabs.Tab;
 import OnClickData = browser.menus.OnClickData;
 
 import { executeLlmAction, type LlmPluginAction } from "./llmButtonClickHandling";
+import { getWorkflows } from "./workflows";
 
 export const defaultMenuEntries: browser.menus._CreateCreateProperties[] = [
   {
@@ -44,56 +45,96 @@ export const cancelRequestMenuEntry: browser.menus._CreateCreateProperties = {
   enabled: true,
 };
 
-// Shown in place of the toolbar action entries while a folder is being organised:
-// a single top-level entry that displays progress and doubles as an abort button,
-// mirroring the compose_action "Cancel Request" behaviour. The title leads with
-// "Cancel" so it is obvious the entry aborts the run, with the live progress appended.
-export const cancelOrganiseMenuEntry: browser.menus._CreateCreateProperties = {
-  id: "cancel-organise",
+// Toolbar submenu listing the saved workflows (run-workflow:<id>) plus editor and last-results entries.
+export const WORKFLOWS_MENU_ID = "workflows";
+export const RUN_WORKFLOW_MENU_PREFIX = "run-workflow:";
+export const EDIT_WORKFLOWS_MENU_ID = "edit-workflows";
+export const WORKFLOW_RESULTS_MENU_ID = "workflow-results";
+
+/** The workflow submenu: one run entry per workflow, then the editor and the last results. */
+export async function workflowMenuEntries(): Promise<browser.menus._CreateCreateProperties[]> {
+  let workflows: Awaited<ReturnType<typeof getWorkflows>> = [];
+  try {
+    workflows = await getWorkflows();
+  } catch (error) {
+    console.warn("MENU: could not read workflows:", error);
+  }
+  const child = (props: browser.menus._CreateCreateProperties): browser.menus._CreateCreateProperties => ({
+    contexts: ["action_menu"],
+    parentId: WORKFLOWS_MENU_ID,
+    enabled: true,
+    ...props,
+  });
+  return [
+    { id: WORKFLOWS_MENU_ID, contexts: ["action_menu"], title: "Workflows", enabled: true },
+    ...workflows.map((workflow) => child({ id: `${RUN_WORKFLOW_MENU_PREFIX}${workflow.id}`, title: workflow.name })),
+    ...(workflows.length > 0 ? [child({ id: "workflows-separator", type: "separator" })] : []),
+    child({ id: EDIT_WORKFLOWS_MENU_ID, title: "Edit Workflows…" }),
+    child({ id: WORKFLOW_RESULTS_MENU_ID, title: "Last Workflow Results" }),
+  ];
+}
+
+/** Rebuild the workflow submenu (after workflows were added, renamed or deleted). */
+export async function refreshWorkflowMenu(): Promise<void> {
+  // Removing the parent removes its children too.
+  await removeMenuEntry(WORKFLOWS_MENU_ID);
+  for (const menuEntry of await workflowMenuEntries()) {
+    await addMenuEntry(menuEntry);
+  }
+  await refreshMenus();
+}
+
+// Shown in place of the toolbar action entries while a job (organise run or workflow) is running:
+// a single top-level entry that displays progress and doubles as an abort button, mirroring the
+// compose_action "Cancel Request" behaviour. The title leads with "Cancel" so it is obvious the
+// entry aborts the run, with the live progress appended.
+export const cancelJobMenuEntry: browser.menus._CreateCreateProperties = {
+  id: "cancel-job",
   contexts: ["action_menu"],
-  title: "Cancel Organise",
+  title: "Cancel",
   enabled: true,
 };
 
-function organiseProgressTitle(percent: number): string {
-  return `Cancel Organise (${percent}%)`;
-}
-
-/** Swap the toolbar action entries for a single organise-progress/cancel entry. */
-export async function showOrganiseProgressMenu(percent: number): Promise<void> {
+/** Swap the toolbar action entries for a single progress/cancel entry titled `title`. */
+export async function showJobProgressMenu(title: string): Promise<void> {
   for (const menuEntry of actionMenuEntries) {
     await removeMenuEntry(menuEntry.id);
   }
-  await addMenuEntry({ ...cancelOrganiseMenuEntry, title: organiseProgressTitle(percent) });
+  await removeMenuEntry(WORKFLOWS_MENU_ID);
+  await addMenuEntry({ ...cancelJobMenuEntry, title });
 }
 
-/** Update the organise-progress entry title with the latest percentage. */
-export async function updateOrganiseProgressMenu(percent: number): Promise<void> {
+/** Update the progress/cancel entry's title. */
+export async function updateJobProgressMenu(title: string): Promise<void> {
   try {
-    await browser.menus.update(cancelOrganiseMenuEntry.id as string, { title: organiseProgressTitle(percent) });
+    await browser.menus.update(cancelJobMenuEntry.id as string, { title });
     await browser.menus.refresh();
   } catch (error) {
-    console.info("MENU: could not update organise progress entry:", error);
+    console.info("MENU: could not update job progress entry:", error);
   }
 }
 
-/** Restore the normal toolbar action entries once organising ends. */
+/** Restore the normal toolbar action entries once a job ends. */
 export async function restoreActionMenu(): Promise<void> {
-  await removeMenuEntry(cancelOrganiseMenuEntry.id);
-  for (const menuEntry of actionMenuEntries) {
+  await removeMenuEntry(cancelJobMenuEntry.id);
+  for (const menuEntry of [...actionMenuEntries, ...(await workflowMenuEntries())]) {
     await addMenuEntry(menuEntry);
   }
   // Reflect the swap in an already-open menu, mirroring the progress-update path.
+  await refreshMenus();
+}
+
+async function refreshMenus(): Promise<void> {
   try {
     await browser.menus.refresh();
   } catch (error) {
-    console.info("MENU: could not refresh after restoring action entries:", error);
+    console.info("MENU: could not refresh menus:", error);
   }
 }
 
 export async function addLlmActionsToMenu() {
   await browser.menus.removeAll();
-  for (const menuEntry of [...defaultMenuEntries, ...actionMenuEntries]) {
+  for (const menuEntry of [...defaultMenuEntries, ...actionMenuEntries, ...(await workflowMenuEntries())]) {
     await addMenuEntry(menuEntry);
   }
 }
