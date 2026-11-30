@@ -438,7 +438,8 @@ function expectComposerButtonSetAndReset() {
 }
 
 function expectMenuEntriesToBe(...entries: LlmPluginAction[]): void {
-  // The toolbar action menu entries persist regardless of the compose/cancel
-  // toggle, so they are always expected alongside the compose_action entries.
-  expect(mockBrowserMenus.sort()).toEqual([...entries, "organise-folder", "create-report"].sort());
+  // The toolbar action menu entries (incl. the workflow submenu, empty here) persist regardless of the
+  // compose/cancel toggle, so they are always expected alongside the compose_action entries.
+  const toolbarEntries = ["organise-folder", "create-report", "workflows", "edit-workflows", "workflow-results"];
+  expect(mockBrowserMenus.sort()).toEqual([...entries, ...toolbarEntries].sort());
 }

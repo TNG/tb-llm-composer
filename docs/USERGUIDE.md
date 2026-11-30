@@ -12,6 +12,7 @@ For installation and first-time setup, see the [README](../README.md).
 - [Summarize a conversation](#summarize-a-conversation)
 - [Organise a folder](#organise-a-folder)
 - [Create a report](#create-a-report)
+- [Run a workflow](#run-a-workflow)
 - [Settings reference](#settings-reference)
 
 ## Where the features live
@@ -23,6 +24,7 @@ For installation and first-time setup, see the [README](../README.md).
 | Cancel | While a request runs: `Ctrl+Alt+C` |
 | Organise Folder | Main window: `Ctrl+Alt+O`, or the **LLM Composer** toolbar button → **Organise folder** |
 | Create Report | Main window: `Ctrl+Alt+R`, or the **LLM Composer** toolbar button → **Create Report…** |
+| Workflows | Main window: the **LLM Composer** toolbar button → **Workflows** → a workflow, **Edit Workflows…** or **Last Workflow Results** |
 
 Shortcuts can be changed under **Add-ons Manager → Settings ⚙ → Manage Extension Shortcuts**.
 
@@ -152,6 +154,36 @@ keeping token use in check. A live counter shows LLM/tool calls while it works; 
 
 **Saved prompts** — enter a name and click the **save** icon to store a report request
 for reuse; pick it later from the **Saved prompts…** dropdown, or delete it with the trash icon.
+
+---
+
+## Run a workflow
+
+A workflow bundles your morning routine: organise one or more folders — e.g. the inbox of each
+account — and then generate a series of reports, such as a todo summary and a digest of a project
+folder.
+
+**Set it up** — toolbar button → **Workflows** → **Edit Workflows…** (or **Edit workflows…** on the
+options page). Click **+ New workflow**, name it, then:
+
+- **Organise**: add one row per folder to organise (account + folder). Every folder is organised with
+  the folder rules and pre-filters from the options.
+- **Reports**: add one card per report — a name, the request (or **Load saved prompt…**), the days in
+  the past, and where to search: some accounts (none ticked = all), or a single folder.
+
+Changes are saved automatically.
+
+**Run it** — toolbar button → **Workflows** → the workflow's name (or **Run now** in the editor):
+
+1. Every folder is classified first; nothing moves yet. The toolbar button shows the progress and
+   its menu offers **Cancel**.
+2. One **Confirm moves** window lists the proposed moves of all folders, grouped by folder. The
+   workflow waits for it: **OK** applies the moves; **Cancel** or closing the window skips all of
+   them. Either way the workflow then continues with the reports.
+3. The reports are generated one after another; a failing report does not stop the others.
+4. The **Workflow results** window shows what was moved per folder and every report. Each report
+   can be copied, saved as `.md`, or opened with **Refine…** in the report window to follow up on it.
+   Reopen the last results any time via **Workflows → Last Workflow Results**.
 
 ---
 

@@ -18,6 +18,7 @@ Features:
 - **Cancel** an in-flight LLM request (`Ctrl+Alt+C`)
 - **Sort a folder** by classifying each message into configured folders (toolbar action popup)
 - **Generate a report** over the mailbox via agentic LLM tool-calling (toolbar action popup)
+- **Run a workflow**: organise several folders (one combined review) then generate several reports (toolbar action "Workflows" submenu)
 
 It uses any **OpenAI-compatible chat-completions HTTP endpoint**. Endpoint URL, optional bearer token, and model are configured on the options page. The endpoint origin is an opt-in **host permission** (not granted at install); the options page requests it via `hostPermissions.ts` on a user gesture, otherwise `fetch` is blocked by CORS.
 
@@ -69,6 +70,9 @@ src/
   promptAndContext.ts        Builds system/user messages (context + prompt) for body, subject, and summary generation.
   emailOrganising.ts         organiseCurrentFolder(); organise folder messages via LLM and move with browser.messages.move() to FolderRule targets.
                              Runs the deterministic pre-filter pass first (see preFilters.ts) so matched mail never reaches the LLM.
+                             planOrganiseFolder(folder) classifies any folder (planOrganiseCurrentFolder = displayed one); an OrganisePlan
+                             has `sources` and entries carry `sourceIndex`, so mergeOrganisePlans() combines several folders' plans
+                             (destinations de-duplicated per account+path) and applyOrganisePlan() moves per source, returning per-source tallies.
                              Also exports resolveFolderPath()/extractTextFromPart() reused by report tools.
   preFilters.ts              Pure matcher for PreFilterRule (field × operator × value, case-insensitive; invalid regex = no match).
                              Thunderbird's own message filters cannot be invoked from a WebExtension, so this reimplements the useful subset.
@@ -83,6 +87,15 @@ src/
                              call, withReportTrace() wraps a run and writes one JSON file per run to <download folder>/llm-composer-trace/.
                              Gated on the webpack-defined `__TRACE_BUILD__`, so normal builds compile it (and the `downloads`
                              permission) away entirely.
+  workflows.ts               Workflow model ({organise: [{folder: {accountId,path}, ruleSetId?}], reports: [WorkflowReportStep]}), storage.sync
+                             persistence (one `workflow:<id>` key each + `workflowIds` index; normalised on read), and the last run's
+                             WorkflowRunResult (storage.local `workflowLastResult`). `ruleSetId` is reserved for named organise rule sets.
+  workflowRunner.ts          startWorkflowRun(): plans every organise step, then persists a WorkflowRunState (storage.session) and opens one
+                             combined review, or runs the reports directly. resumeWorkflowRun(runId, tallies | null) marks steps applied/skipped
+                             (once per run) and runs the reports sequentially via generateReport; toReportRequest() mirrors the report window's account semantics.
+  workflowsEditor.ts         Workflow editor (public/workflows.html): list + organise rows (account/folder) + report cards; autosaves (debounced).
+  workflowResults.ts         Results window (public/workflowResults.html): organise tallies, rendered reports with copy / save .md / "Refine…"
+                             (opens reports.html?workflowReport=<i>, which preloads that report's scope and text).
   reportPrompts.ts           Persist reusable report prompts (name + text) in browser.storage.sync: getSavedPrompts/savePrompt/deletePrompt.
 
   menu.ts                    Native menu entries for the compose_action (compose/summarize) and toolbar action (organise/report) menus + shortcut labels.
@@ -96,10 +109,12 @@ src/
   __tests__/                 Vitest specs + setupVitest.ts + testUtils.ts.
 
 manifest.json                MV3 source manifest. Webpack rewrites paths and strips " (dev)" / dev id for production.
-webpack.config.js            Builds background.ts + options.ts + reports.ts into build/; copies icons/, public/, and transformed manifest.json.
+webpack.config.js            Builds background.ts + options.ts + reports.ts + the popup/editor pages into build/; copies icons/, public/, and transformed manifest.json.
 public/options.html          Options page markup. Includes a "Query available models" control that GETs the OpenAI-style {base}/models (base derived from the chat URL) and, per model, an arrow that upserts params.model into the "Other options" JSON.
 public/reports.html          Report window markup.
 public/summary.html          Summary popup markup.
+public/workflows.html        Workflow editor markup.
+public/workflowResults.html  Workflow results window markup.
 icons/                       Extension icons + busy indicator (loader-32px.gif).
 docs/CONTRIBUTING.md         Dev/test/release instructions + sample test emails.
 docs/create_new_release.md   Release process.
@@ -113,10 +128,12 @@ build/                       Generated webpack output (do not edit manually).
 - **Summarize flow:** `summarize()` asks the LLM for JSON (summary + typed open points) and opens the summary popup instead of touching the body. "Write answer" sends `write-summary-answer`; `writeSummaryAnswer` prepends the formatted answers to the compose body and runs the normal compose flow.
 - **Per-tab request state:** singleton `allRequestsStatus` (`AllRequestsStatus`) holds an `AbortController` by `tabId`; cancel aborts active request; compose-action icon switches to `loader-32px.gif` while running.
 - **LLM HTTP call:** `sendContentToLlm(messages, signal, feature)` / `runAgenticLlm` (report) resolve the endpoint via `getEndpointSettings` (a per-feature override in advanced mode, else the main endpoint); `callLlmApi` POSTs `{ messages, ...params }` to it, adds `Authorization: Bearer` if a token exists, merges user-abort and timeout signals, and wraps fetch with keep-alive. Summarize/organise always append their required JSON answer format to the (editable) system prompt.
-- **Toolbar action menu:** `browser.action` is a native menu (`"type": "menu"`) whose entries (`organise-folder`, `create-report`) are registered via `browser.menus` in `menu.ts`, matching the compose_action menu. `background.ts` `menus.onClicked` routes those ids to `toggleOrganiseFolder`/`openReportWindow`; other ids fall through to the LLM action handler.
+- **Toolbar action menu:** `browser.action` is a native menu (`"type": "menu"`) whose entries (`organise-folder`, `create-report`, and the `workflows` submenu with `run-workflow:<id>` / `edit-workflows` / `workflow-results`) are registered via `browser.menus` in `menu.ts`, matching the compose_action menu. `background.ts` `menus.onClicked` routes those ids; other ids fall through to the LLM action handler.
 - **Pre-filter pass:** before any LLM call, `prepareOrganise` applies `options.preFilterRules` (first match wins) — a match moves the message to the rule's `targetFolderPath`, or leaves it in place when that is empty, and removes it from the classifier's set either way. Its tallies are folded into the run summary and reported in their own notification. Configured in the options "Organise Folder" section, which also links to Thunderbird's native message filters (Tools ▸ Message Filters) since those cannot be triggered from an add-on.
-- **Folder sort flow:** `organiseCurrentFolder` classifies + moves messages one chunk at a time (moves happen right after each chunk is labelled, so progress is durable), reporting a percentage via an `onProgress` callback. While it runs, the toolbar action entries are replaced by a single `cancel-organise` entry showing the percentage (`showOrganiseProgressMenu`/`updateOrganiseProgressMenu`), and the action title mirrors it; clicking it (or the button) re-toggles `toggleOrganiseFolder`, which aborts the in-flight run. On abort the run still shows the final popup summarising what was moved so far.
+- **Folder sort flow:** `organiseCurrentFolder` classifies + moves messages one chunk at a time (moves happen right after each chunk is labelled, so progress is durable), reporting a percentage via an `onProgress` callback shown through the running-job UI (see below); its cancel entry (or the shortcut) aborts the in-flight run. On abort the run still shows the final popup summarising what was moved so far.
 - **Report flow:** report window (`reports.ts`) sends `generate-report` with a `ReportRequest`; `generateReport` probes search capability (`assertSearchCapabilities`), then `runAgenticLlm` loops the model with `search_messages`/`get_messages`/`get_thread`/`aggregate_messages` tools (token-frugal: metadata first, full bodies fetched in batches on demand under a per-run body budget) up to `reportMaxSteps`. Tool calls requested in one step run concurrently (results appended in request order), reasoning is stripped from assistant tool-call turns before they enter the history, old tool results are compacted by `compactReportHistory`, and `reportDisableThinking` adds `chat_template_kwargs.enable_thinking=false` to every step. While it runs, `runAgenticLlm` emits `AgenticProgress` (`llmCalls`/`toolCalls`/`phase`) via an `onProgress` callback; the background relays it to the window as `report-progress` messages, which the popup shows as a live counter row with a Stop button. Stop (or the send-button stop glyph) sends `cancel-report`, which aborts. Refining continues the same agent conversation: `runAgenticLlm` returns the full message history, the background keeps it per report window (`reportSessions`), and a follow-up Create sends `continueConversation: true` so `continueReport` appends the new instruction to that history instead of starting over; if the window's days/folder/accounts changed since, it switches to a new scope (fresh tool cache) and tells the model the new scope. The "New report" button sends `reset-report` to drop the stored conversation. Prompts can be saved by name and re-loaded via a dropdown (`reportPrompts.ts`, `browser.storage.sync`).
+- **Running job:** organise runs and workflows share one job slot in `background.ts` (`beginJob`/`updateJob`/`endJob`): while a job runs, the toolbar entries (incl. the Workflows submenu) are replaced by a single `cancel-job` entry titled with the live status, and the action title/icon mirror it. The organise shortcut cancels whatever job runs.
+- **Workflow flow:** toolbar `run-workflow:<id>` (or `run-workflow` message from the editor) → `startWorkflowRun` plans all organise steps quietly. If anything would move, the job UI ends and `openConfirmWindow` stores the merged plan with `workflow: {runId, workflowName}`; the run waits. OK → `applyConfirmedPlan` (claims the plan first) applies moves and calls `continueWorkflow(runId, tallies)`; closing/cancelling the window → `onConfirmWindowClosed` (window→plan key persisted in storage.session, survives suspension) calls `continueWorkflow(runId, null)` = skip all moves. Both resume under a new job UI, run the reports, store the result and open the results window. The Workflows submenu is rebuilt on `storage.onChanged` (sync) for workflow keys.
 - **Think-tag handling:** `<think>...</think>` is stripped from Compose/Summarize/Report output unless disabled — `shouldStripThinkTag(options, feature)` uses `stripThinkTagByFeature` in advanced mode, else the global `strip_think_tag`. Organise always strips (it parses JSON).
 
 ## Conventions and gotchas

@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Workflows</title>
+    <style>
+      /* Honour Thunderbird's light/dark theme and UI font (mirrors reports.html). */
+      :root {
+        color-scheme: light dark;
+        --bg: Canvas;
+        --fg: CanvasText;
+        --muted: GrayText;
+        --field-bg: Field;
+        --field-fg: FieldText;
+        --border: color-mix(in srgb, CanvasText 22%, transparent);
+        --accent: AccentColor;
+        --accent-fg: AccentColorText;
+        --accent-hover: color-mix(in srgb, AccentColor 80%, black);
+        --subtle-bg: color-mix(in srgb, CanvasText 6%, Canvas);
+        --hover-bg: color-mix(in srgb, CanvasText 12%, Canvas);
+        --danger: #d9534f;
+      }
+      html,
+      body {
+        height: 100%;
+      }
+      body {
+        font: message-box;
+        font-size: 13px;
+        margin: 0;
+        color: var(--fg);
+        background: var(--bg);
+        display: flex;
+      }
+      button,
+      input,
+      select,
+      textarea {
+        font: inherit;
+        color: var(--field-fg);
+      }
+      input,
+      select,
+      textarea {
+        background: var(--field-bg);
+        border: 1px solid var(--border);
+        border-radius: 4px;
+        padding: 4px 6px;
+        box-sizing: border-box;
+      }
+      button {
+        padding: 4px 10px;
+        border: 1px solid var(--border);
+        border-radius: 4px;
+        background: transparent;
+        color: var(--fg);
+        cursor: pointer;
+      }
+      button:hover:not(:disabled) {
+        background: var(--hover-bg);
+      }
+      button:disabled {
+        opacity: 0.5;
+        cursor: default;
+      }
+      .btn-primary {
+        border-color: var(--accent);
+        background: var(--accent);
+        color: var(--accent-fg);
+      }
+      .btn-primary:hover:not(:disabled) {
+        background: var(--accent-hover);
+      }
+      .btn-danger {
+        color: var(--danger);
+      }
+      #sidebar {
+        flex: 0 0 220px;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        padding: 16px 12px;
+        border-right: 1px solid var(--border);
+        background: var(--subtle-bg);
+        overflow-y: auto;
+      }
+      #workflow-list {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+      }
+      .workflow-item {
+        text-align: left;
+        border: none;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .workflow-item[aria-current="true"] {
+        background: var(--accent);
+        color: var(--accent-fg);
+      }
+      #editor {
+        flex: 1 1 auto;
+        padding: 16px;
+        overflow-y: auto;
+      }
+      #editor[hidden] {
+        display: none;
+      }
+      #empty {
+        flex: 1 1 auto;
+        padding: 16px;
+        color: var(--muted);
+      }
+      h1 {
+        font-size: 18px;
+        margin: 0;
+      }
+      h2 {
+        font-size: 15px;
+        margin: 18px 0 2px;
+      }
+      .hint {
+        color: var(--muted);
+        margin: 0 0 8px;
+      }
+      .toolbar {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      #workflow-name {
+        flex: 1 1 auto;
+        font-size: 15px;
+      }
+      #status {
+        color: var(--muted);
+        min-height: 18px;
+        margin: 6px 0 0;
+      }
+      .step {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px;
+        margin: 0 0 6px;
+        padding: 8px;
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        background: var(--subtle-bg);
+      }
+      .step .grow {
+        flex: 1 1 200px;
+        min-width: 0;
+      }
+      .step-buttons {
+        display: flex;
+        gap: 4px;
+        margin-left: auto;
+      }
+      .step-buttons button {
+        padding: 2px 8px;
+      }
+      .report-step {
+        display: grid;
+        grid-template-columns: max-content 1fr;
+        gap: 6px 10px;
+        align-items: center;
+        margin: 0 0 8px;
+        padding: 10px;
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        background: var(--subtle-bg);
+      }
+      .report-step > .full {
+        grid-column: 1 / -1;
+      }
+      .report-step textarea {
+        width: 100%;
+        min-height: 70px;
+        resize: vertical;
+      }
+      .report-step .row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+      }
+      .account-checks {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px 12px;
+      }
+      .days {
+        width: 70px;
+      }
+    </style>
+  </head>
+  <body>
+    <nav id="sidebar" aria-label="Workflows">
+      <h1>Workflows</h1>
+      <div id="workflow-list"></div>
+      <button type="button" id="new-workflow-btn">+ New workflow</button>
+    </nav>
+    <p id="empty">Create a workflow to organise folders and generate reports with one click.</p>
+    <main id="editor" hidden>
+      <div class="toolbar">
+        <input id="workflow-name" type="text" aria-label="Workflow name" />
+        <button type="button" id="run-btn" class="btn-primary">Run now</button>
+        <button type="button" id="delete-btn" class="btn-danger">Delete</button>
+      </div>
+      <p id="status"></p>
+
+      <h2>Organise</h2>
+      <p class="hint">
+        Each folder is organised with the folder rules from the options. All proposed moves are reviewed together in
+        one window; closing it skips the moves and the workflow continues with the reports.
+      </p>
+      <div id="organise-steps"></div>
+      <button type="button" id="add-organise-btn">+ Add folder</button>
+
+      <h2>Reports</h2>
+      <p class="hint">Generated one after another once the organise review is done.</p>
+      <div id="report-steps"></div>
+      <button type="button" id="add-report-btn">+ Add report</button>
+    </main>
+    <script src="../workflowsEditor.js"></script>
+  </body>
+</html>

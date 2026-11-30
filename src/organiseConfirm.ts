@@ -1,4 +1,4 @@
-import type { OrganiseAssignment, OrganiseFolderOption, OrganisePlanEntry } from "./emailOrganising";
+import type { MoveSource, OrganiseAssignment, OrganiseFolderOption, OrganisePlanEntry } from "./emailOrganising";
 import { rememberPopupSize } from "./popupSize";
 import { getButtonElement } from "./utils";
 
@@ -7,7 +7,11 @@ interface OrganisePlanResponse {
   found: boolean;
   entries: OrganisePlanEntry[];
   folders: OrganiseFolderOption[];
-  sourceName: string;
+  sources: MoveSource[];
+  /** Display label per source ("Account / Folder" once several sources are reviewed together). */
+  sourceLabels: string[];
+  /** Set when the plan belongs to a workflow run, which continues with its reports either way. */
+  workflowName?: string;
 }
 
 const PAGE_SIZE = 20;
@@ -20,6 +24,8 @@ let planEntries: OrganisePlanEntry[] = [];
 // The subset shown as reviewable rows: the LLM's proposals only, grouped by destination.
 let listedEntries: OrganisePlanEntry[] = [];
 let planFolders: OrganiseFolderOption[] = [];
+let planSources: MoveSource[] = [];
+let sourceLabels: string[] = [];
 let currentPage = 0;
 // The confirmed destination per message id (null = keep in place). Persisted across page changes so
 // choices made on one page survive navigating away — rows for other pages are not in the DOM.
@@ -62,7 +68,7 @@ async function init(): Promise<void> {
  * propagation can lag slightly — retry a few times until it is found before giving up.
  */
 async function loadPlan(): Promise<OrganisePlanResponse> {
-  let response: OrganisePlanResponse = { found: false, entries: [], folders: [], sourceName: "" };
+  let response: OrganisePlanResponse = { found: false, entries: [], folders: [], sources: [], sourceLabels: [] };
   for (let attempt = 0; attempt < 5; attempt++) {
     response = (await browser.runtime.sendMessage({
       type: "get-organise-plan",
@@ -80,9 +86,18 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-/** Sort key for an entry's group: folders in their configured order, "keep in place" last. */
-function groupRank(folderIndex: number | null): number {
-  return folderIndex === null ? planFolders.length : folderIndex;
+/**
+ * Sort key for an entry's group: by source folder, then destinations in their configured order with
+ * "keep in place" last.
+ */
+function groupRank(entry: OrganisePlanEntry): number {
+  const folderRank = entry.proposedFolderIndex === null ? planFolders.length : entry.proposedFolderIndex;
+  return entry.sourceIndex * (planFolders.length + 1) + folderRank;
+}
+
+/** Prefix naming an entry's source folder, only needed once several folders are reviewed together. */
+function sourcePrefix(sourceIndex: number): string {
+  return planSources.length > 1 ? `${sourceLabels[sourceIndex] ?? planSources[sourceIndex]?.name ?? ""} → ` : "";
 }
 
 /**
@@ -90,15 +105,24 @@ function groupRank(folderIndex: number | null): number {
  * so a row the user has since reassigned stays put — "Proposed:" keeps the header honest about what it
  * describes; the row's own dropdown is the current destination.
  */
-function groupLabel(folderIndex: number | null): string {
-  if (folderIndex === null) return "Proposed: Keep in place";
-  const folder = planFolders[folderIndex];
-  return folder ? `Proposed: ${folder.name || folder.path}` : "Proposed: Keep in place";
+function groupLabel(entry: OrganisePlanEntry): string {
+  const folder = entry.proposedFolderIndex === null ? undefined : planFolders[entry.proposedFolderIndex];
+  const target = folder ? folder.name || folder.path : "Keep in place";
+  return `${sourcePrefix(entry.sourceIndex)}Proposed: ${target}`;
 }
 
 function folderLabel(folderIndex: number): string {
   const folder = planFolders[folderIndex];
   return folder ? folder.name || folder.path : "an unknown folder";
+}
+
+/** Destinations an entry may be moved to: those resolved in its source folder's account. */
+function folderIndexesFor(entry: OrganisePlanEntry): number[] {
+  const accountId = planSources[entry.sourceIndex]?.accountId;
+  return planFolders
+    .map((folder, index) => ({ folder, index }))
+    .filter(({ folder }) => !accountId || !folder.accountId || folder.accountId === accountId)
+    .map(({ index }) => index);
 }
 
 /**
@@ -137,24 +161,29 @@ function renderPreFilterSummary(entries: OrganisePlanEntry[]): void {
 
 function render(plan: OrganisePlanResponse): void {
   planFolders = plan.folders;
+  planSources = plan.sources ?? [];
+  sourceLabels = plan.sourceLabels ?? [];
   // Every entry is applied on OK, but only the LLM's proposals are listed for review; pre-filter
   // matches are deterministic and get the summary line above the list instead.
   planEntries = plan.entries;
   // Group the emails by the destination the model proposed. Sorting happens once, here: later manual
   // changes only update the assignment map, so rows never jump around under the user's cursor.
-  listedEntries = plan.entries
-    .filter((entry) => !entry.viaPreFilter)
-    .sort((a, b) => groupRank(a.proposedFolderIndex) - groupRank(b.proposedFolderIndex));
+  listedEntries = plan.entries.filter((entry) => !entry.viaPreFilter).sort((a, b) => groupRank(a) - groupRank(b));
   currentPage = 0;
   assignmentsByMessageId.clear();
   for (const entry of planEntries) {
     assignmentsByMessageId.set(entry.messageId, entry.proposedFolderIndex);
   }
 
-  if (subtitleEl && plan.sourceName) {
-    subtitleEl.textContent =
-      `Choose where each email from "${plan.sourceName}" should go, then click OK. ` +
-      "Close this window to cancel — nothing moves until you confirm.";
+  if (subtitleEl && planSources.length > 0) {
+    const from =
+      planSources.length === 1
+        ? `"${sourceLabels[0] ?? planSources[0].name}"`
+        : `${planSources.length} folders (${sourceLabels.join(", ")})`;
+    const cancelHint = plan.workflowName
+      ? `Close this window to skip all moves — workflow "${plan.workflowName}" then continues with its reports.`
+      : "Close this window to cancel — nothing moves until you confirm.";
+    subtitleEl.textContent = `Choose where each email from ${from} should go, then click OK. ${cancelHint}`;
   }
 
   renderPreFilterSummary(plan.entries.filter((entry) => entry.viaPreFilter));
@@ -200,9 +229,9 @@ function renderPage(): void {
   // of the next page so every row on screen stays attributable to a destination.
   let lastRank: number | undefined;
   for (const entry of pageEntries) {
-    const rank = groupRank(entry.proposedFolderIndex);
+    const rank = groupRank(entry);
     if (rank !== lastRank) {
-      listEl.appendChild(buildGroupHeader(entry.proposedFolderIndex));
+      listEl.appendChild(buildGroupHeader(entry));
       lastRank = rank;
     }
     listEl.appendChild(buildRow(entry));
@@ -223,12 +252,12 @@ function renderPage(): void {
 }
 
 /** Build the sticky header introducing the rows the model assigned to one destination. */
-function buildGroupHeader(folderIndex: number | null): HTMLDivElement {
+function buildGroupHeader(entry: OrganisePlanEntry): HTMLDivElement {
   const header = document.createElement("div");
   header.className = "move-group";
-  header.textContent = groupLabel(folderIndex);
-  if (folderIndex !== null) {
-    header.title = planFolders[folderIndex]?.path ?? "";
+  header.textContent = groupLabel(entry);
+  if (entry.proposedFolderIndex !== null) {
+    header.title = planFolders[entry.proposedFolderIndex]?.path ?? "";
   }
   return header;
 }
@@ -264,13 +293,14 @@ function buildRow(entry: OrganisePlanEntry): HTMLDivElement {
   keep.textContent = "Keep in place";
   select.appendChild(keep);
 
-  planFolders.forEach((folder, index) => {
+  for (const index of folderIndexesFor(entry)) {
+    const folder = planFolders[index];
     const option = document.createElement("option");
     option.value = `${index}`;
     option.textContent = folder.name || folder.path;
     option.title = folder.path;
     select.appendChild(option);
-  });
+  }
 
   const assigned = assignmentsByMessageId.get(entry.messageId) ?? null;
   select.value = assigned === null ? "" : `${assigned}`;

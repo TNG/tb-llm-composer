@@ -9,6 +9,7 @@ import {
   type OrganiseFolderOption,
   type OrganisePlan,
   type OrganisePlanEntry,
+  type OrganiseResult,
   organiseCurrentFolder,
   planOrganiseCurrentFolder,
 } from "./emailOrganising";
@@ -17,11 +18,16 @@ import { executeLlmAction, type LlmPluginAction, writeSummaryAnswer } from "./ll
 import type { AgenticProgress, LlmApiRequestMessage } from "./llmConnection";
 import {
   addLlmActionsToMenu,
+  cancelJobMenuEntry,
+  EDIT_WORKFLOWS_MENU_ID,
   enableSummarizeMenuEntryIfReply,
   handleMenuClickListener,
+  RUN_WORKFLOW_MENU_PREFIX,
+  refreshWorkflowMenu,
   restoreActionMenu,
-  showOrganiseProgressMenu,
-  updateOrganiseProgressMenu,
+  showJobProgressMenu,
+  updateJobProgressMenu,
+  WORKFLOW_RESULTS_MENU_ID,
 } from "./menu";
 import { notifyOnError, timedNotification } from "./notifications";
 import { getPluginOptions } from "./optionsParams";
@@ -36,6 +42,15 @@ import {
 } from "./reportGeneration";
 import type { ReportScope } from "./reportTools";
 import { forgetSummaryWindow, loadSummary } from "./summaryWindow";
+import {
+  discardWorkflowRun,
+  resumeWorkflowRun,
+  startWorkflowRun,
+  type WorkflowRunOutcome,
+  type WorkflowRunState,
+  type WorkflowRunUi,
+} from "./workflowRunner";
+import { getWorkflow, isWorkflowStorageKey, type WorkflowRunResult } from "./workflows";
 
 import Tab = browser.tabs.Tab;
 import OnClickData = browser.menus.OnClickData;
@@ -63,27 +78,71 @@ browser.tabs.onRemoved.addListener(deleteFromOriginalTabCache);
 // (compose/summarize) share the browser.menus namespace. Route the action-menu
 // entries here; delegate everything else to the LLM action handler.
 browser.menus.onClicked.addListener((info: OnClickData, tab?: Tab) => {
-  // "organise-folder" starts a run; "cancel-organise" (shown while a run is in
-  // progress) aborts it — both go through the same toggle.
-  if (info.menuItemId === "organise-folder" || info.menuItemId === "cancel-organise") {
-    return void toggleOrganiseFolder();
+  const menuItemId = `${info.menuItemId}`;
+  // "organise-folder" starts a run; the cancel entry (shown while a job is in progress) aborts it.
+  if (menuItemId === "organise-folder") return void toggleOrganiseFolder();
+  if (menuItemId === cancelJobMenuEntry.id) return void cancelRunningJob();
+  if (menuItemId === "create-report") return void openReportWindow();
+  if (menuItemId.startsWith(RUN_WORKFLOW_MENU_PREFIX)) {
+    return void runWorkflow(menuItemId.slice(RUN_WORKFLOW_MENU_PREFIX.length));
   }
-  if (info.menuItemId === "create-report") {
-    return void openReportWindow();
-  }
+  if (menuItemId === EDIT_WORKFLOWS_MENU_ID) return void openWorkflowEditor();
+  if (menuItemId === WORKFLOW_RESULTS_MENU_ID) return void openWorkflowResults();
   return handleMenuClickListener(info, tab);
 });
 
-// ── Organise-folder action (popup shown in mail tabs) ─────────────────────────
-// Only one organise run happens at a time; a second trigger cancels it.
-let organiseAbortController: AbortController | null = null;
+// Keep the workflow submenu in sync with edits made in the workflow editor. While a job runs the
+// submenu is hidden; restoreActionMenu rebuilds it from storage afterwards.
+browser.storage.onChanged.addListener((changes: Record<string, unknown>, areaName: string) => {
+  if (areaName !== "sync" || runningJob || !Object.keys(changes).some(isWorkflowStorageKey)) return;
+  void refreshWorkflowMenu().catch((e) => console.warn("WORKFLOW: could not refresh the menu", e));
+});
 
-/** Update the action icon/title to reflect organise loading/idle state, including progress %. */
-async function setOrganiseActionState(loading: boolean, percent?: number) {
+// ── Running job (organise run or workflow) ─────────────────────────────────────
+// Only one job runs at a time. While it runs, the toolbar entries are replaced by a single progress
+// entry that cancels it; the organise shortcut also cancels whatever job is running.
+let runningJob: AbortController | null = null;
+
+/** Start the job UI (loading icon + progress/cancel entry) and return the job's controller. */
+async function beginJob(status: string): Promise<AbortController> {
+  const controller = new AbortController();
+  runningJob = controller;
+  await setJobActionState(status);
+  await showJobProgressMenu(cancelTitle(status));
+  return controller;
+}
+
+/** Show `status` on the action button and the cancel entry, if `controller` is still the running job. */
+async function updateJob(controller: AbortController, status: string): Promise<void> {
+  if (runningJob !== controller) return;
+  await setJobActionState(status);
+  await updateJobProgressMenu(cancelTitle(status));
+}
+
+function cancelTitle(status: string): string {
+  return `Cancel — ${status}`;
+}
+
+/** End the job UI once per job. */
+async function endJob(controller: AbortController): Promise<void> {
+  // Guard on controller identity so a superseding job or a duplicate call is a no-op.
+  if (runningJob !== controller) return;
+  runningJob = null;
+  await setJobActionState(null);
+  await restoreActionMenu();
+}
+
+function cancelRunningJob(): void {
+  // Only signal the abort here. The job's own cleanup clears runningJob and restores the action
+  // icon/menu — guarded by controller identity, so nulling it here would leave the UI stuck.
+  runningJob?.abort(new DOMException("User cancelled", "AbortError"));
+}
+
+/** Update the action icon/title: a loading state showing `status`, or idle for null. */
+async function setJobActionState(status: string | null) {
   try {
-    if (loading) {
-      const progress = percent === undefined ? "Organising…" : `Organising… ${percent}%`;
-      await browser.action.setTitle({ title: progress });
+    if (status !== null) {
+      await browser.action.setTitle({ title: status });
       await browser.action.setIcon({ path: { 32: "icons/loader-32px.gif" } });
     } else {
       // Read the title from the manifest so the " (dev)" suffix is present in dev
@@ -99,30 +158,21 @@ async function setOrganiseActionState(loading: boolean, percent?: number) {
   }
 }
 
-/** Start organising the active folder, or cancel an in-flight run if one exists. */
+// ── Organise-folder action ─────────────────────────────────────────────────────
+
+/** Start organising the active folder, or cancel the running job if one exists. */
 async function toggleOrganiseFolder(): Promise<void> {
-  if (organiseAbortController) {
-    console.log("ORGANISE: Aborting existing organise-folder run");
-    // Only signal the abort here. The in-flight run's `finally` clears organiseAbortController and
-    // restores the action icon/menu — but that cleanup is guarded by `organiseAbortController ===
-    // abortController`, so we must NOT null it here or that guard fails and the UI never resets
-    // (spinner and "Cancel Organise" entry would stick forever, making cancel look like a no-op).
-    organiseAbortController.abort(new DOMException("User cancelled organise folder", "AbortError"));
+  if (runningJob) {
+    console.log("ORGANISE: Aborting the running job");
+    cancelRunningJob();
     return;
   }
 
   const options = await getPluginOptions();
   const confirmBeforeMoving = options.confirmMovesBeforeApplying ?? true;
 
-  const abortController = new AbortController();
-  organiseAbortController = abortController;
-  await setOrganiseActionState(true, 0);
-  await showOrganiseProgressMenu(0);
-
-  const onProgress = async (percent: number) => {
-    await setOrganiseActionState(true, percent);
-    await updateOrganiseProgressMenu(percent);
-  };
+  const abortController = await beginJob("Organising… 0%");
+  const onProgress = (percent: number) => updateJob(abortController, `Organising… ${percent}%`);
 
   await notifyOnError(async () => {
     try {
@@ -132,13 +182,16 @@ async function toggleOrganiseFolder(): Promise<void> {
         // Classification is done and the popup takes over from here, so end the "Organising…" UI NOW,
         // while the background is still active. Deferring to `finally` is unsafe: opening the popup
         // hands focus to the new window and MV3 may suspend the idle background before the deferred
-        // menu/icon calls flush — leaving the progress entry stuck (see endOrganiseUi callers).
-        await endOrganiseUi(abortController);
+        // menu/icon calls flush — leaving the progress entry stuck.
+        await endJob(abortController);
         if (plan && !abortController.signal.aborted) {
           if (plan.entries.length === 0) {
             await timedNotification("Organise Folder", "No movable emails in this folder.", 5000);
           } else {
-            await openConfirmWindow(plan);
+            await openConfirmWindow(
+              plan,
+              plan.sources.map((source) => source.name),
+            );
           }
         }
       } else {
@@ -147,41 +200,147 @@ async function toggleOrganiseFolder(): Promise<void> {
       }
     } finally {
       // Safety net for the automatic path and for any error/abort before the popup handoff.
-      await endOrganiseUi(abortController);
+      await endJob(abortController);
     }
   });
 }
 
-/** End the organise "in progress" UI (loading icon + progress/cancel menu entry) once per run. */
-async function endOrganiseUi(controller: AbortController): Promise<void> {
-  // Guard on controller identity so a superseding run or a duplicate call is a no-op.
-  if (organiseAbortController !== controller) return;
-  organiseAbortController = null;
-  await setOrganiseActionState(false);
-  await restoreActionMenu();
+// ── Workflows ──────────────────────────────────────────────────────────────────
+// A run plans all organise steps under the job UI, then (if anything would move) ends the job UI and
+// opens the combined review. Confirming or closing the review resumes the run under a new job UI for
+// the reports (see applyConfirmedPlan / windows.onRemoved).
+
+/** UI callbacks for a workflow run driven by `controller`. */
+function workflowRunUi(controller: AbortController, workflowName: string): WorkflowRunUi {
+  return {
+    onStatus: (text) => updateJob(controller, `${workflowName}: ${text}`),
+    openReview: async (plan: OrganisePlan, sourceLabels: string[], run: WorkflowRunState) => {
+      // End the job UI before handing focus to the popup (see toggleOrganiseFolder).
+      await endJob(controller);
+      await openConfirmWindow(plan, sourceLabels, { runId: run.runId, workflowName: run.workflowName });
+    },
+    showResults: (result: WorkflowRunResult) => openWorkflowResults(result),
+  };
+}
+
+/** Run a saved workflow from its start. */
+async function runWorkflow(workflowId: string): Promise<void> {
+  if (runningJob) {
+    await timedNotification("Workflow", "Another run is in progress — cancel it first.", 5000);
+    return;
+  }
+  const workflow = await getWorkflow(workflowId);
+  if (!workflow) {
+    await timedNotification("Workflow", "This workflow no longer exists.", 5000);
+    return;
+  }
+  const controller = await beginJob(`${workflow.name}: starting…`);
+  await runWorkflowJob(controller, workflow.name, () =>
+    startWorkflowRun(workflow, controller.signal, workflowRunUi(controller, workflow.name)),
+  );
+}
+
+/** Continue a workflow after its review: `results` of the applied moves, or null when skipped. */
+async function continueWorkflow(runId: string, workflowName: string, results: OrganiseResult[] | null): Promise<void> {
+  if (runningJob) {
+    // Only reachable if another job was started while the review was open; let it finish first.
+    await timedNotification("Workflow", `"${workflowName}" waits until the running job ends.`, 5000);
+    while (runningJob) await new Promise((resolve) => setTimeout(resolve, 2000));
+  }
+  const controller = await beginJob(`${workflowName}: reports…`);
+  await runWorkflowJob(controller, workflowName, () =>
+    resumeWorkflowRun(runId, results, controller.signal, workflowRunUi(controller, workflowName)),
+  );
+}
+
+async function runWorkflowJob(
+  controller: AbortController,
+  workflowName: string,
+  run: () => Promise<WorkflowRunOutcome | undefined>,
+): Promise<void> {
+  await notifyOnError(async () => {
+    try {
+      const outcome = await run();
+      if (outcome === "aborted") await timedNotification("Workflow", `"${workflowName}" was cancelled.`, 5000);
+    } finally {
+      await endJob(controller);
+    }
+  });
+}
+
+function extensionPageUrl(page: string, params?: URLSearchParams): string {
+  // Extension pages sit next to the options page in public/; resolve relative to it so the path is
+  // right in both the repo (paths prefixed with build/) and the packaged build/ folder.
+  const optionsPage = browser.runtime.getManifest().options_ui?.page ?? "public/options.html";
+  const url = new URL(page, browser.runtime.getURL(optionsPage));
+  if (params) url.search = params.toString();
+  return url.href;
+}
+
+async function openWorkflowEditor(): Promise<void> {
+  await createPopupWindow("workflows", extensionPageUrl("workflows.html"), 980, 760);
+}
+
+/** Open the results window for the last run (a finished run is already stored when this is called). */
+async function openWorkflowResults(result?: WorkflowRunResult): Promise<void> {
+  if (result) {
+    const failed = result.reports.filter((report) => report.error).length;
+    await timedNotification(
+      "Workflow",
+      `"${result.workflowName}" finished${failed ? ` — ${failed} report(s) failed` : ""}.`,
+      5000,
+    );
+  }
+  await createPopupWindow("workflowResults", extensionPageUrl("workflowResults.html"), 930, 760);
 }
 
 // ── Organise-folder confirmation popup ──────────────────────────────────────────
 // The pending plan is persisted (not just held in memory) because MV3 may suspend the background page
 // while the confirmation window is open; an in-memory map would be lost by the time the user clicks OK.
-// Only serialisable data is stored (entries + folder metadata + source); destination folders are
+// Only serialisable data is stored (entries + folder metadata + sources); destination folders are
 // re-resolved from their paths at apply time.
 interface StoredConfirmPlan {
   entries: OrganisePlanEntry[];
   folders: OrganiseFolderOption[];
-  source: MoveSource | null;
+  sources: MoveSource[];
+  sourceLabels: string[];
+  /** Set for a workflow's combined review: the run continues once the plan is applied or dismissed. */
+  workflow?: { runId: string; workflowName: string };
 }
 
 // storage.session survives background suspension but is cleared on browser restart (ideal here). Fall
 // back to storage.local on builds without a session area.
 const confirmPlanStore = browser.storage.session ?? browser.storage.local;
 const confirmPlanStorageKey = (planKey: string) => `organiseConfirmPlan:${planKey}`;
-
-// Maps an open confirmation window to its plan key so the plan can be cleaned up when the window closes.
-const confirmPlanKeysByWindow = new Map<number, string>();
+// Maps an open confirmation window to its plan key, so closing the window cancels the plan (and resumes
+// its workflow). Persisted too: the background may have been suspended by the time the window closes.
+const confirmWindowStorageKey = (windowId: number) => `organiseConfirmWindow:${windowId}`;
 
 async function saveConfirmPlan(planKey: string, plan: StoredConfirmPlan): Promise<void> {
   await confirmPlanStore.set({ [confirmPlanStorageKey(planKey)]: plan });
+}
+
+/** Load and forget the plan key of a closed confirmation window. */
+async function takeConfirmWindowPlanKey(windowId: number): Promise<string | undefined> {
+  const key = confirmWindowStorageKey(windowId);
+  const stored = await confirmPlanStore.get(key);
+  const planKey = stored?.[key] as string | undefined;
+  if (planKey !== undefined) await confirmPlanStore.remove(key);
+  return planKey;
+}
+
+/** A confirmation window closed: an unapplied plan is cancelled, and its workflow continues without moves. */
+async function onConfirmWindowClosed(windowId: number): Promise<void> {
+  const planKey = await takeConfirmWindowPlanKey(windowId);
+  if (planKey === undefined) return;
+  const plan = await loadConfirmPlan(planKey);
+  // Applying deletes the plan first, so a missing plan means it was applied (or is being applied).
+  if (!plan) return;
+  await deleteConfirmPlan(planKey);
+  if (plan.workflow) {
+    console.log(`WORKFLOW: review dismissed — skipping all moves of run ${plan.workflow.runId}`);
+    await continueWorkflow(plan.workflow.runId, plan.workflow.workflowName, null);
+  }
 }
 
 async function loadConfirmPlan(planKey: string): Promise<StoredConfirmPlan | undefined> {
@@ -195,25 +354,38 @@ async function deleteConfirmPlan(planKey: string): Promise<void> {
 }
 
 /** Open the confirmation popup for a plan and persist it so the window can fetch and apply it. */
-async function openConfirmWindow(plan: OrganisePlan): Promise<void> {
-  // organiseConfirm.html sits next to the options page in public/. Resolve it relative to the options
-  // page URL so the path is correct in both the repo and the packaged build (see openReportWindow).
-  const optionsPage = browser.runtime.getManifest().options_ui?.page ?? "public/options.html";
-  const confirmUrl = new URL("organiseConfirm.html", browser.runtime.getURL(optionsPage));
-
+async function openConfirmWindow(
+  plan: OrganisePlan,
+  sourceLabels: string[],
+  workflow?: StoredConfirmPlan["workflow"],
+): Promise<void> {
   // Persist under a generated handoff key that travels in the URL, so the plan exists before the popup
   // loads (no read-before-write race) and is never lost if the created window has no id.
   const planKey = crypto.randomUUID();
-  confirmUrl.searchParams.set("planKey", planKey);
-  await saveConfirmPlan(planKey, { entries: plan.entries, folders: plan.folders, source: plan.source });
+  await saveConfirmPlan(planKey, {
+    entries: plan.entries,
+    folders: plan.folders,
+    sources: plan.sources,
+    sourceLabels,
+    workflow,
+  });
 
-  const win = await createPopupWindow("organiseConfirm", confirmUrl.href, 930, 680);
-  if (win.id !== undefined) {
-    confirmPlanKeysByWindow.set(win.id, planKey);
+  const url = extensionPageUrl("organiseConfirm.html", new URLSearchParams({ planKey }));
+  try {
+    const win = await createPopupWindow("organiseConfirm", url, 930, 680);
+    if (win.id !== undefined) {
+      await confirmPlanStore.set({ [confirmWindowStorageKey(win.id)]: planKey });
+    } else if (workflow) {
+      console.warn("WORKFLOW: review window has no id; closing it will not resume the run");
+    }
+  } catch (e) {
+    await deleteConfirmPlan(planKey);
+    if (workflow) await discardWorkflowRun(workflow.runId);
+    throw e;
   }
 }
 
-/** Apply the user-confirmed assignments for a confirmation window. */
+/** Apply the user-confirmed assignments for a confirmation window (then continue its workflow, if any). */
 async function applyConfirmedPlan(
   planKey: string,
   assignments: OrganiseAssignment[],
@@ -222,21 +394,37 @@ async function applyConfirmedPlan(
   if (!plan) {
     return { ok: false, error: "This organisation plan is no longer available." };
   }
+  // Claim the plan first, so closing the window while the moves run cannot also resume its workflow.
+  await deleteConfirmPlan(planKey);
+  let results: OrganiseResult[];
   try {
     // Re-resolve the destination folders from their paths (index-aligned with the folder options).
     // Prefer the account each path was resolved in when the plan was made (paths repeat across accounts).
     const resolveFolder = createFolderPathResolver();
     const resolvedFolders = await Promise.all(
-      plan.folders.map((folder) => resolveFolder(folder.path, folder.accountId ?? plan.source?.accountId)),
+      plan.folders.map((folder) => resolveFolder(folder.path, folder.accountId ?? plan.sources[0]?.accountId)),
     );
     const abortController = new AbortController();
-    await applyOrganisePlan(assignments, resolvedFolders, plan.source, abortController.signal);
-    await deleteConfirmPlan(planKey);
-    return { ok: true };
+    // A workflow reports its moves in the results window instead of a notification.
+    results = await applyOrganisePlan(
+      assignments,
+      plan.entries,
+      resolvedFolders,
+      plan.sources,
+      abortController.signal,
+      plan.workflow !== undefined,
+    );
   } catch (e) {
     console.warn("ORGANISE: failed to apply confirmed plan", e);
+    // Put the plan back so the user can retry, or close the window to cancel.
+    await saveConfirmPlan(planKey, plan);
     return { ok: false, error: (e as Error).message };
   }
+  if (plan.workflow) {
+    // Detached: the popup awaits this reply before closing, while the reports may take minutes.
+    void continueWorkflow(plan.workflow.runId, plan.workflow.workflowName, results);
+  }
+  return { ok: true };
 }
 
 // ── Create-report flow ────────────────────────────────────────────────────────
@@ -247,21 +435,21 @@ const reportAbortControllers = new Map<number, AbortController>();
 // starting over. Cleared when the user starts a new report or the window closes.
 const reportSessions = new Map<number, { messages: LlmApiRequestMessage[]; scope: ReportScope }>();
 
-/** Open the report window, seeding it with the active folder context via URL params. */
-async function openReportWindow(): Promise<void> {
-  const folder = await getActiveMailFolder();
+/**
+ * Open the report window, seeding it with the active folder context via URL params — or, with
+ * `workflowReport`, with that report of the last workflow run (its scope and text) to refine it.
+ */
+async function openReportWindow(workflowReport?: number): Promise<void> {
   const params = new URLSearchParams();
-  if (folder?.accountId) params.set("accountId", folder.accountId);
-  if (folder?.path) params.set("path", folder.path);
-  if (folder?.name) params.set("name", folder.name);
-
-  // reports.html sits next to the options page in public/. Resolve it relative to the options
-  // page URL so the path is correct whether the extension root is the repo (paths prefixed with
-  // build/) or the packaged build/ folder (prefix stripped by the manifest transform).
-  const optionsPage = browser.runtime.getManifest().options_ui?.page ?? "public/options.html";
-  const reportsUrl = new URL(`reports.html?${params.toString()}`, browser.runtime.getURL(optionsPage)).href;
-
-  await createPopupWindow("report", reportsUrl, 930, 720);
+  if (workflowReport !== undefined) {
+    params.set("workflowReport", `${workflowReport}`);
+  } else {
+    const folder = await getActiveMailFolder();
+    if (folder?.accountId) params.set("accountId", folder.accountId);
+    if (folder?.path) params.set("path", folder.path);
+    if (folder?.name) params.set("name", folder.name);
+  }
+  await createPopupWindow("report", extensionPageUrl("reports.html", params), 930, 720);
 }
 
 async function runReport(
@@ -336,11 +524,7 @@ browser.windows.onRemoved.addListener((windowId: number) => {
   }
   reportSessions.delete(windowId);
   // Closing the confirmation window without applying cancels the plan (nothing was moved).
-  const planKey = confirmPlanKeysByWindow.get(windowId);
-  if (planKey !== undefined) {
-    confirmPlanKeysByWindow.delete(windowId);
-    void deleteConfirmPlan(planKey).catch(() => {});
-  }
+  void onConfirmWindowClosed(windowId).catch((e) => console.warn("ORGANISE: confirm window cleanup failed", e));
   forgetSummaryWindow(windowId);
 });
 
@@ -378,7 +562,9 @@ type RuntimeRequestMessage =
   | { type: "get-organise-plan"; planKey: string }
   | { type: "apply-organise-plan"; planKey: string; assignments: OrganiseAssignment[] }
   | { type: "get-summary"; summaryKey: string }
-  | { type: "write-summary-answer"; summaryKey: string; instructions: string };
+  | { type: "write-summary-answer"; summaryKey: string; instructions: string }
+  | { type: "run-workflow"; workflowId: string }
+  | { type: "open-workflow-report"; index: number };
 
 function isRuntimeRequestMessage(value: unknown): value is RuntimeRequestMessage {
   if (!value || typeof value !== "object") return false;
@@ -395,7 +581,9 @@ function isRuntimeRequestMessage(value: unknown): value is RuntimeRequestMessage
     type === "get-organise-plan" ||
     type === "apply-organise-plan" ||
     type === "get-summary" ||
-    type === "write-summary-answer"
+    type === "write-summary-answer" ||
+    type === "run-workflow" ||
+    type === "open-workflow-report"
   );
 }
 
@@ -476,7 +664,9 @@ browser.runtime.onMessage.addListener((message: unknown) => {
         found: plan !== undefined,
         entries: plan?.entries ?? [],
         folders: plan?.folders ?? [],
-        sourceName: plan?.source?.name ?? "",
+        sources: plan?.sources ?? [],
+        sourceLabels: plan?.sourceLabels ?? [],
+        workflowName: plan?.workflow?.workflowName,
       }));
 
     case "apply-organise-plan":
@@ -491,6 +681,14 @@ browser.runtime.onMessage.addListener((message: unknown) => {
 
     case "write-summary-answer":
       return writeSummaryAnswer(message.summaryKey, message.instructions);
+
+    case "run-workflow":
+      // Detached: a run can take minutes and opens its own windows.
+      void runWorkflow(message.workflowId);
+      return Promise.resolve({ ok: true });
+
+    case "open-workflow-report":
+      return openReportWindow(message.index).then(() => ({ ok: true }));
 
     default:
       return false;

@@ -1,0 +1,446 @@
+import { type AccountInfo, getAllFolderPaths, isLocalFoldersAccount, listAccountInfos } from "./emailOrganising";
+import { getPluginOptions } from "./optionsParams";
+import { rememberPopupSize } from "./popupSize";
+import { getSavedPrompts, type SavedPrompt } from "./reportPrompts";
+import { getButtonElement, getInputElement } from "./utils";
+import {
+  createEmptyWorkflow,
+  deleteWorkflow,
+  getWorkflows,
+  saveWorkflow,
+  type Workflow,
+  type WorkflowReportStep,
+} from "./workflows";
+
+// Edits are saved automatically shortly after the last change (storage.sync limits write frequency).
+const SAVE_DELAY_MS = 600;
+
+let workflows: Workflow[] = [];
+let selected: Workflow | null = null;
+let accounts: AccountInfo[] = [];
+// Accounts offered for report scopes (Local Folders only when the report options include it).
+let reportAccounts: AccountInfo[] = [];
+let savedPrompts: SavedPrompt[] = [];
+let defaultDays = 1;
+let saveTimer: ReturnType<typeof setTimeout> | undefined;
+const folderPathsByAccount = new Map<string, Promise<string[]>>();
+
+const listEl = document.querySelector<HTMLDivElement>("#workflow-list");
+const editorEl = document.querySelector<HTMLElement>("#editor");
+const emptyEl = document.querySelector<HTMLElement>("#empty");
+const statusEl = document.querySelector<HTMLParagraphElement>("#status");
+const organiseStepsEl = document.querySelector<HTMLDivElement>("#organise-steps");
+const reportStepsEl = document.querySelector<HTMLDivElement>("#report-steps");
+const nameInput = getInputElement("#workflow-name");
+const runBtn = getButtonElement("#run-btn");
+
+init().catch((e) => {
+  console.error("WORKFLOW-EDITOR: initialization failed", e);
+  setStatus("Could not load the workflows.");
+});
+
+async function init(): Promise<void> {
+  rememberPopupSize("workflows");
+  const options = await getPluginOptions();
+  defaultDays = options.reportDefaultDays;
+  accounts = await loadAccounts();
+  reportAccounts = options.reportIncludeLocalFolders ? accounts : accounts.filter((a) => !isLocalFoldersAccount(a));
+  savedPrompts = await getSavedPrompts();
+  workflows = await getWorkflows();
+
+  getButtonElement("#new-workflow-btn").addEventListener("click", () => void onNewWorkflow());
+  getButtonElement("#delete-btn").addEventListener("click", () => void onDeleteWorkflow());
+  getButtonElement("#add-organise-btn").addEventListener("click", () => void onAddOrganiseStep());
+  getButtonElement("#add-report-btn").addEventListener("click", onAddReportStep);
+  runBtn.addEventListener("click", () => void onRun());
+  nameInput.addEventListener("input", () => {
+    if (!selected) return;
+    selected.name = nameInput.value;
+    renderList();
+    scheduleSave();
+  });
+  // Save pending edits before the window goes away.
+  window.addEventListener("pagehide", () => void flushSave());
+
+  select(workflows[0] ?? null);
+}
+
+/** Load accounts directly, falling back to the background script (mirrors the report window). */
+async function loadAccounts(): Promise<AccountInfo[]> {
+  try {
+    return await listAccountInfos();
+  } catch (e) {
+    console.warn("WORKFLOW-EDITOR: direct account lookup failed, trying background fallback:", e);
+  }
+  const response = await browser.runtime.sendMessage({ type: "get-accounts" });
+  return Array.isArray(response) ? (response as AccountInfo[]) : [];
+}
+
+/** Folder paths of an account, loaded once per account. */
+function folderPaths(accountId: string): Promise<string[]> {
+  let paths = folderPathsByAccount.get(accountId);
+  if (!paths) {
+    paths = getAllFolderPaths(accountId).catch(async (e) => {
+      console.warn("WORKFLOW-EDITOR: direct folder lookup failed, trying background fallback:", e);
+      const response = await browser.runtime.sendMessage({ type: "get-folder-paths", accountId });
+      return Array.isArray(response) ? (response as string[]) : [];
+    });
+    folderPathsByAccount.set(accountId, paths);
+  }
+  return paths;
+}
+
+/** The account's inbox if it has one, else its first folder — a sensible default source. */
+async function defaultFolderPath(accountId: string): Promise<string> {
+  const paths = await folderPaths(accountId);
+  return paths.find((path) => /^\/inbox$/i.test(path)) ?? paths.find((path) => path !== "/") ?? paths[0] ?? "";
+}
+
+function accountName(accountId: string): string {
+  return accounts.find((a) => a.id === accountId)?.name ?? accountId;
+}
+
+// ── Persistence ────────────────────────────────────────────────────────────────
+
+function scheduleSave(): void {
+  setStatus("Unsaved changes…");
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => void flushSave(), SAVE_DELAY_MS);
+}
+
+async function flushSave(): Promise<void> {
+  if (saveTimer === undefined) return;
+  clearTimeout(saveTimer);
+  saveTimer = undefined;
+  if (!selected) return;
+  try {
+    await saveWorkflow(selected);
+    setStatus("Saved.");
+  } catch (e) {
+    console.error("WORKFLOW-EDITOR: save failed", e);
+    setStatus(`Could not save: ${(e as Error).message}`);
+  }
+}
+
+// ── Workflow list ──────────────────────────────────────────────────────────────
+
+function select(workflow: Workflow | null): void {
+  selected = workflow;
+  renderList();
+  if (editorEl) editorEl.hidden = !workflow;
+  if (emptyEl) emptyEl.hidden = !!workflow;
+  if (!workflow) return;
+  nameInput.value = workflow.name;
+  setStatus("");
+  renderOrganiseSteps();
+  renderReportSteps();
+}
+
+function renderList(): void {
+  if (!listEl) return;
+  listEl.replaceChildren(
+    ...workflows.map((workflow) => {
+      const item = document.createElement("button");
+      item.type = "button";
+      item.className = "workflow-item";
+      item.textContent = workflow.name || "Untitled workflow";
+      item.setAttribute("aria-current", `${workflow === selected}`);
+      item.addEventListener("click", () => {
+        void flushSave().then(() => select(workflow));
+      });
+      return item;
+    }),
+  );
+}
+
+async function onNewWorkflow(): Promise<void> {
+  await flushSave();
+  const workflow = createEmptyWorkflow(`Workflow ${workflows.length + 1}`);
+  workflows.push(workflow);
+  await saveWorkflow(workflow);
+  select(workflow);
+  nameInput.select();
+}
+
+async function onDeleteWorkflow(): Promise<void> {
+  if (!selected || !window.confirm(`Delete workflow "${selected.name}"?`)) return;
+  clearTimeout(saveTimer);
+  saveTimer = undefined;
+  await deleteWorkflow(selected.id);
+  workflows = workflows.filter((workflow) => workflow !== selected);
+  select(workflows[0] ?? null);
+}
+
+async function onRun(): Promise<void> {
+  if (!selected) return;
+  await flushSave();
+  if (selected.organise.length === 0 && selected.reports.length === 0) {
+    setStatus("Add a folder or a report first.");
+    return;
+  }
+  await browser.runtime.sendMessage({ type: "run-workflow", workflowId: selected.id });
+  setStatus("Started — follow its progress on the LLM Composer toolbar button.");
+}
+
+// ── Step list helpers ──────────────────────────────────────────────────────────
+
+/** Up / down / remove buttons for the step at `index` of `steps`, re-rendering via `rerender`. */
+function stepButtons<T>(steps: T[], index: number, rerender: () => void): HTMLDivElement {
+  const container = document.createElement("div");
+  container.className = "step-buttons";
+  const move = (offset: number) => {
+    const [step] = steps.splice(index, 1);
+    steps.splice(index + offset, 0, step);
+    rerender();
+    scheduleSave();
+  };
+  container.append(
+    smallButton("↑", "Move up", index === 0, () => move(-1)),
+    smallButton("↓", "Move down", index === steps.length - 1, () => move(1)),
+    smallButton("✕", "Remove", false, () => {
+      steps.splice(index, 1);
+      rerender();
+      scheduleSave();
+    }),
+  );
+  return container;
+}
+
+function smallButton(label: string, title: string, disabled: boolean, onClick: () => void): HTMLButtonElement {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.textContent = label;
+  button.title = title;
+  button.setAttribute("aria-label", title);
+  button.disabled = disabled;
+  button.addEventListener("click", onClick);
+  return button;
+}
+
+function accountSelect(
+  options: AccountInfo[],
+  value: string,
+  onChange: (accountId: string) => void,
+): HTMLSelectElement {
+  const select = document.createElement("select");
+  select.setAttribute("aria-label", "Account");
+  for (const account of options) {
+    const option = document.createElement("option");
+    option.value = account.id;
+    option.textContent = account.name;
+    select.appendChild(option);
+  }
+  if (value && !options.some((a) => a.id === value)) {
+    // Keep a step pointing at a hidden or removed account visible instead of silently changing it.
+    const option = document.createElement("option");
+    option.value = value;
+    option.textContent = `${accountName(value)} (unavailable)`;
+    select.appendChild(option);
+  }
+  select.value = value;
+  select.addEventListener("change", () => onChange(select.value));
+  return select;
+}
+
+/** A folder dropdown for `accountId`, filled asynchronously; keeps an unknown current path selectable. */
+function folderSelect(accountId: string, value: string, onChange: (path: string) => void): HTMLSelectElement {
+  const select = document.createElement("select");
+  select.className = "grow";
+  select.setAttribute("aria-label", "Folder");
+  void folderPaths(accountId).then((paths) => {
+    const all = value && !paths.includes(value) ? [value, ...paths] : paths;
+    select.replaceChildren(
+      ...all.map((path) => {
+        const option = document.createElement("option");
+        option.value = path;
+        option.textContent = paths.includes(path) ? path : `${path} (not found)`;
+        return option;
+      }),
+    );
+    select.value = value;
+  });
+  select.addEventListener("change", () => onChange(select.value));
+  return select;
+}
+
+// ── Organise steps ─────────────────────────────────────────────────────────────
+
+function renderOrganiseSteps(): void {
+  if (!organiseStepsEl || !selected) return;
+  const steps = selected.organise;
+  organiseStepsEl.replaceChildren(
+    ...steps.map((step, index) => {
+      const row = document.createElement("div");
+      row.className = "step";
+      row.append(
+        accountSelect(accounts, step.folder.accountId, async (accountId) => {
+          step.folder = { accountId, path: await defaultFolderPath(accountId) };
+          renderOrganiseSteps();
+          scheduleSave();
+        }),
+        folderSelect(step.folder.accountId, step.folder.path, (path) => {
+          step.folder = { ...step.folder, path };
+          scheduleSave();
+        }),
+        stepButtons(steps, index, renderOrganiseSteps),
+      );
+      return row;
+    }),
+  );
+}
+
+async function onAddOrganiseStep(): Promise<void> {
+  if (!selected) return;
+  // Default to the first account not used yet, so "one inbox per account" takes one click each.
+  const used = new Set(selected.organise.map((step) => step.folder.accountId));
+  const account = accounts.find((a) => !used.has(a.id) && !isLocalFoldersAccount(a)) ?? accounts[0];
+  if (!account) {
+    setStatus("No mail accounts found.");
+    return;
+  }
+  selected.organise.push({ folder: { accountId: account.id, path: await defaultFolderPath(account.id) } });
+  renderOrganiseSteps();
+  scheduleSave();
+}
+
+// ── Report steps ───────────────────────────────────────────────────────────────
+
+function renderReportSteps(): void {
+  if (!reportStepsEl || !selected) return;
+  const steps = selected.reports;
+  reportStepsEl.replaceChildren(...steps.map((step, index) => buildReportStep(steps, step, index)));
+}
+
+function labelled(text: string, control: HTMLElement): [HTMLLabelElement, HTMLElement] {
+  const label = document.createElement("label");
+  label.textContent = text;
+  const id = `field-${crypto.randomUUID()}`;
+  control.id = id;
+  label.htmlFor = id;
+  return [label, control];
+}
+
+function buildReportStep(steps: WorkflowReportStep[], step: WorkflowReportStep, index: number): HTMLDivElement {
+  const card = document.createElement("div");
+  card.className = "report-step";
+
+  const header = document.createElement("div");
+  header.className = "row full";
+  const name = document.createElement("input");
+  name.type = "text";
+  name.className = "grow";
+  name.placeholder = "Name, e.g. Todo summary";
+  name.setAttribute("aria-label", "Report name");
+  name.value = step.name;
+  name.addEventListener("input", () => {
+    step.name = name.value;
+    scheduleSave();
+  });
+  header.append(name, stepButtons(steps, index, renderReportSteps));
+
+  const prompt = document.createElement("textarea");
+  prompt.placeholder = "What should the report cover?";
+  prompt.value = step.prompt;
+  prompt.addEventListener("input", () => {
+    step.prompt = prompt.value;
+    scheduleSave();
+  });
+
+  const promptRow = document.createElement("div");
+  promptRow.className = "full";
+  promptRow.appendChild(prompt);
+  if (savedPrompts.length > 0) {
+    const load = document.createElement("select");
+    load.setAttribute("aria-label", "Load a saved prompt");
+    load.append(new Option("Load saved prompt…", ""), ...savedPrompts.map((p) => new Option(p.name, p.name)));
+    load.addEventListener("change", () => {
+      const chosen = savedPrompts.find((p) => p.name === load.value);
+      if (!chosen) return;
+      step.prompt = chosen.text;
+      if (!step.name.trim()) step.name = chosen.name;
+      renderReportSteps();
+      scheduleSave();
+    });
+    promptRow.appendChild(load);
+  }
+
+  const days = document.createElement("input");
+  days.type = "number";
+  days.min = "1";
+  days.className = "days";
+  days.value = `${step.days}`;
+  days.addEventListener("change", () => {
+    step.days = days.valueAsNumber > 0 ? Math.round(days.valueAsNumber) : 1;
+    days.value = `${step.days}`;
+    scheduleSave();
+  });
+
+  card.append(header, promptRow, ...labelled("Days in the past", days), ...buildScopeControls(step));
+  return card;
+}
+
+/** "Search in": a single folder, or a set of accounts (all folders); none ticked = every account. */
+function buildScopeControls(step: WorkflowReportStep): HTMLElement[] {
+  const mode = document.createElement("select");
+  mode.append(new Option("Accounts (all folders)", "accounts"), new Option("A single folder", "folder"));
+  mode.value = step.folderOnly ? "folder" : "accounts";
+  mode.addEventListener("change", async () => {
+    step.folderOnly = mode.value === "folder";
+    if (step.folderOnly && !step.folder) {
+      const accountId = step.accountIds[0] ?? reportAccounts[0]?.id ?? accounts[0]?.id ?? "";
+      step.folder = { accountId, path: await defaultFolderPath(accountId) };
+    }
+    renderReportSteps();
+    scheduleSave();
+  });
+
+  const detail = document.createElement("div");
+  detail.className = "row";
+  if (step.folderOnly && step.folder) {
+    const folder = step.folder;
+    detail.append(
+      accountSelect(reportAccounts, folder.accountId, async (accountId) => {
+        step.folder = { accountId, path: await defaultFolderPath(accountId) };
+        renderReportSteps();
+        scheduleSave();
+      }),
+      folderSelect(folder.accountId, folder.path, (path) => {
+        step.folder = { ...folder, path };
+        scheduleSave();
+      }),
+    );
+  } else {
+    const checks = document.createElement("div");
+    checks.className = "account-checks";
+    for (const account of reportAccounts) {
+      const label = document.createElement("label");
+      const box = document.createElement("input");
+      box.type = "checkbox";
+      box.checked = step.accountIds.includes(account.id);
+      box.addEventListener("change", () => {
+        step.accountIds = box.checked
+          ? [...step.accountIds, account.id]
+          : step.accountIds.filter((id) => id !== account.id);
+        scheduleSave();
+      });
+      label.append(box, ` ${account.name}`);
+      checks.appendChild(label);
+    }
+    const hint = document.createElement("span");
+    hint.className = "hint";
+    hint.textContent = "(none ticked = all accounts)";
+    detail.append(checks, hint);
+  }
+  return [...labelled("Search in", mode), document.createElement("span"), detail];
+}
+
+function onAddReportStep(): void {
+  if (!selected) return;
+  selected.reports.push({ name: "", prompt: "", days: defaultDays, folderOnly: false, folder: null, accountIds: [] });
+  renderReportSteps();
+  scheduleSave();
+}
+
+function setStatus(text: string): void {
+  if (statusEl) statusEl.textContent = text;
+}
