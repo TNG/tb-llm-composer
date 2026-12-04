@@ -4,6 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Workflow results</title>
+    <link rel="stylesheet" href="reportRendered.css" />
     <style>
       /* Honour Thunderbird's light/dark theme and UI font (mirrors reports.html). */
       :root {
@@ -102,112 +103,8 @@
         color: var(--danger);
         font-size: 13px;
       }
-      /* Rendered report markdown (mirrors reports.html). */
       .report-rendered {
         font-size: 13px;
-      }
-      .report-rendered h2,
-      .report-rendered h3,
-      .report-rendered h4,
-      .report-rendered h5,
-      .report-rendered h6 {
-        margin: 12px 0 4px;
-        line-height: 1.25;
-        font-size: 14px;
-      }
-      .report-rendered p {
-        margin: 6px 0;
-        line-height: 1.4;
-      }
-      .report-rendered ul,
-      .report-rendered ol {
-        margin: 6px 0;
-        padding-left: 22px;
-      }
-      .report-rendered li {
-        margin: 2px 0;
-        line-height: 1.4;
-      }
-      .report-rendered pre {
-        margin: 6px 0;
-        padding: 8px;
-        border-radius: 6px;
-        background: var(--hover-bg);
-        overflow-x: auto;
-      }
-      .report-rendered code {
-        font-family: monospace;
-        font-size: 12px;
-      }
-      .report-rendered .report-table {
-        display: block;
-        width: max-content;
-        max-width: 100%;
-        margin: 8px 0;
-        overflow-x: auto;
-        border-collapse: collapse;
-        font-size: 12px;
-      }
-      .report-rendered .report-table th,
-      .report-rendered .report-table td {
-        padding: 4px 8px;
-        border: 1px solid var(--border);
-        text-align: left;
-        vertical-align: top;
-        line-height: 1.4;
-      }
-      .report-rendered .report-table th {
-        background: var(--hover-bg);
-        font-weight: 600;
-      }
-      .email-citation {
-        display: inline-flex;
-        align-items: center;
-        gap: 2px;
-        margin: 0 1px;
-        padding: 0 2px 0 0;
-        border: 1px solid var(--border);
-        border-radius: 999px;
-        background: var(--field-bg);
-        vertical-align: baseline;
-        line-height: 1.6;
-      }
-      .email-citation-label {
-        display: inline-block;
-        max-width: 220px;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-        padding: 0 4px 0 8px;
-        margin: 0;
-        border: none;
-        border-radius: 999px 0 0 999px;
-        background: transparent;
-        font-family: inherit;
-        font-size: 12px;
-        line-height: inherit;
-        color: var(--fg);
-        cursor: pointer;
-      }
-      .email-citation-label:hover,
-      .email-citation .email-reply:hover {
-        background: var(--accent);
-        color: var(--accent-fg);
-      }
-      .email-citation .email-reply {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        width: 1.4em;
-        height: 1.4em;
-        padding: 0;
-        border: none;
-        border-radius: 50%;
-        background: transparent;
-        color: var(--muted);
-        font: inherit;
-        line-height: 1;
-        cursor: pointer;
       }
     </style>
   </head>

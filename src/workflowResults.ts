@@ -1,6 +1,7 @@
 import type { OrganiseResult } from "./emailOrganising";
 import { rememberPopupSize } from "./popupSize";
-import { renderReportHtml, stripCitations } from "./reportMarkdown";
+import { copyReportText, downloadReport, handleCitationClick } from "./reportExport";
+import { renderReportHtml } from "./reportMarkdown";
 import {
   getLastWorkflowResult,
   LAST_RESULT_KEY,
@@ -126,25 +127,12 @@ function addHeaderButton(card: HTMLElement, label: string, onClick: () => void):
 }
 
 async function copyReport(text: string): Promise<void> {
-  try {
-    await navigator.clipboard.writeText(stripCitations(text));
-    setStatus("Report copied to clipboard.");
-  } catch (e) {
-    setStatus(`Could not copy: ${(e as Error).message}`);
-  }
+  await copyReportText(text);
+  setStatus("Report copied to clipboard.");
 }
 
-/** Download a report as markdown (citations stripped: their ids only resolve in this session). */
 function saveReport(title: string, text: string): void {
-  const blob = new Blob([stripCitations(text)], { type: "text/markdown;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = `${fileSlug(title)}-${new Date().toISOString().slice(0, 10)}.md`;
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  URL.revokeObjectURL(url);
+  downloadReport(text, fileSlug(title), "md");
   setStatus("Report saved.");
 }
 
@@ -168,15 +156,8 @@ async function openInReportWindow(index: number): Promise<void> {
 
 /** Open or reply to the email behind a clicked citation chip. */
 async function onResultsClick(event: Event): Promise<void> {
-  const button = (event.target as HTMLElement | null)?.closest<HTMLButtonElement>(".email-open, .email-reply");
-  if (!button) return;
-  const id = Number(button.dataset.emailId);
-  if (!Number.isFinite(id)) return;
-  const reply = button.classList.contains("email-reply");
-  const response = (await browser.runtime
-    .sendMessage({ type: reply ? "reply-email" : "open-email", id })
-    .catch((e: unknown) => ({ error: (e as Error).message }))) as { ok?: true; error?: string } | undefined;
-  if (response?.error) setStatus(response.error);
+  const status = await handleCitationClick(event);
+  if (status) setStatus(status);
 }
 
 function setStatus(text: string): void {

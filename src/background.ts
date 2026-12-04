@@ -32,7 +32,7 @@ import {
 import { notifyOnError, timedNotification } from "./notifications";
 import { getPluginOptions } from "./optionsParams";
 import { deleteFromOriginalTabCache, storeOriginalReplyText } from "./originalTabConversation";
-import { createPopupWindow } from "./popupSize";
+import { createPopupWindow, extensionPageUrl } from "./popupSize";
 import {
   continueReport,
   continueReportWithoutSearch,
@@ -41,6 +41,7 @@ import {
   rebuildSessionFromReport,
 } from "./reportGeneration";
 import type { ReportScope } from "./reportTools";
+import { sessionStore, takeStored } from "./sessionStore";
 import { forgetSummaryWindow, loadSummary } from "./summaryWindow";
 import {
   discardWorkflowRun,
@@ -56,6 +57,7 @@ import {
   getWorkflowRunTimes,
   getWorkflows,
   isWorkflowStorageKey,
+  type Workflow,
   type WorkflowRunResult,
 } from "./workflows";
 
@@ -78,6 +80,9 @@ browser.alarms.onAlarm.addListener((alarm) => {
     void onScheduleAlarm(alarm.name.slice(SCHEDULE_ALARM_PREFIX.length));
 });
 browser.runtime.onStartup.addListener(() => void syncWorkflowSchedules(true));
+// Alarms survive the background's suspension, so besides startup they only need deriving after an
+// install/update (which clears them) and on workflow edits (below).
+browser.runtime.onInstalled.addListener(() => void syncWorkflowSchedules(false));
 
 browser.tabs.onCreated.addListener(async (tab: Tab) => {
   await storeOriginalReplyText(tab);
@@ -103,19 +108,31 @@ browser.menus.onClicked.addListener((info: OnClickData, tab?: Tab) => {
   return handleMenuClickListener(info, tab);
 });
 
-// Keep the workflow submenu in sync with edits made in the workflow editor. While a job runs the
-// submenu is hidden; restoreActionMenu rebuilds it from storage afterwards.
-browser.storage.onChanged.addListener((changes: Record<string, unknown>, areaName: string) => {
-  if (areaName !== "sync" || !Object.keys(changes).some(isWorkflowStorageKey)) return;
-  void syncWorkflowSchedules(false);
-  if (runningJob) return;
-  void refreshWorkflowMenu().catch((e) => console.warn("WORKFLOW: could not refresh the menu", e));
+// Keep the schedule alarms and the workflow submenu in sync with edits made in the workflow editor. The
+// editor autosaves on every change, so only react to what affects them: the list, names and schedules.
+// While a job runs the submenu is hidden; restoreActionMenu rebuilds it from storage afterwards.
+browser.storage.onChanged.addListener((changes: Record<string, browser.storage.StorageChange>, areaName: string) => {
+  if (areaName !== "sync") return;
+  const changed = (field: keyof Workflow) =>
+    Object.entries(changes).some(
+      ([key, { oldValue, newValue }]) =>
+        isWorkflowStorageKey(key) &&
+        (!key.startsWith("workflow:") ||
+          JSON.stringify((oldValue as Workflow | undefined)?.[field]) !==
+            JSON.stringify((newValue as Workflow | undefined)?.[field])),
+    );
+  if (changed("schedule")) void syncWorkflowSchedules(false);
+  if (changed("name") && !runningJob) {
+    void refreshWorkflowMenu().catch((e) => console.warn("WORKFLOW: could not refresh the menu", e));
+  }
 });
 
 // ── Running job (organise run or workflow) ─────────────────────────────────────
 // Only one job runs at a time. While it runs, the toolbar entries are replaced by a single progress
 // entry that cancels it; the organise shortcut also cancels whatever job is running.
 let runningJob: AbortController | null = null;
+// Resolved when a job ends, for work waiting for the job slot.
+let jobEndWaiters: (() => void)[] = [];
 
 // Job UI changes run one at a time. Progress updates are fired without awaiting, so otherwise an update
 // that started before endJob could set the busy icon/title again after the idle state was restored.
@@ -143,7 +160,7 @@ function updateJob(controller: AbortController, status: string): Promise<void> {
   return queueJobUi(async () => {
     // Checked when the change runs, not when it was requested: the job may have ended meanwhile.
     if (runningJob !== controller) return;
-    await setJobActionState(status);
+    await setJobTitle(status);
     await updateJobProgressMenu(cancelTitle(status));
   });
 }
@@ -163,12 +180,24 @@ async function endJob(controller: AbortController): Promise<void> {
     await setJobActionState(null);
     await restoreActionMenu();
   });
+  const waiters = jobEndWaiters;
+  jobEndWaiters = [];
+  for (const resolve of waiters) resolve();
 }
 
 function cancelRunningJob(): void {
   // Only signal the abort here. The job's own cleanup clears runningJob and restores the action
   // icon/menu — guarded by controller identity, so nulling it here would leave the UI stuck.
   runningJob?.abort(new DOMException("User cancelled", "AbortError"));
+}
+
+/** Update only the action title while a job runs (the loading icon is already set). */
+async function setJobTitle(status: string) {
+  try {
+    await browser.action.setTitle({ title: status });
+  } catch (e) {
+    console.warn("JOB: Could not update action title:", e);
+  }
 }
 
 /** Update the action icon/title: a loading state showing `status`, or idle for null. */
@@ -261,7 +290,7 @@ function workflowRunUi(controller: AbortController, workflowName: string): Workf
 }
 
 /** Run a saved workflow from its start. */
-async function runWorkflow(workflowId: string, scheduled = false): Promise<void> {
+async function runWorkflow(workflowId: string): Promise<void> {
   if (runningJob) {
     await timedNotification("Workflow", "Another run is in progress — cancel it first.", 5000);
     return;
@@ -271,6 +300,11 @@ async function runWorkflow(workflowId: string, scheduled = false): Promise<void>
     await timedNotification("Workflow", "This workflow no longer exists.", 5000);
     return;
   }
+  await startWorkflow(workflow);
+}
+
+/** Start `workflow` in the (free) job slot. */
+async function startWorkflow(workflow: Workflow, scheduled = false): Promise<void> {
   if (scheduled) await timedNotification("Workflow", `Scheduled run of "${workflow.name}" started.`, 5000);
   const controller = await beginJob(`${workflow.name}: starting…`);
   await runWorkflowJob(controller, workflow.name, () =>
@@ -283,7 +317,7 @@ async function continueWorkflow(runId: string, workflowName: string, results: Or
   if (runningJob) {
     // Only reachable if another job was started while the review was open; let it finish first.
     await timedNotification("Workflow", `"${workflowName}" waits until the running job ends.`, 5000);
-    while (runningJob) await new Promise((resolve) => setTimeout(resolve, 2000));
+    while (runningJob) await new Promise<void>((resolve) => jobEndWaiters.push(resolve));
   }
   const controller = await beginJob(`${workflowName}: reports…`);
   await runWorkflowJob(controller, workflowName, () =>
@@ -306,27 +340,18 @@ async function runWorkflowJob(
   });
 }
 
-function extensionPageUrl(page: string, params?: URLSearchParams): string {
-  // Extension pages sit next to the options page in public/; resolve relative to it so the path is
-  // right in both the repo (paths prefixed with build/) and the packaged build/ folder.
-  const optionsPage = browser.runtime.getManifest().options_ui?.page ?? "public/options.html";
-  const url = new URL(page, browser.runtime.getURL(optionsPage));
-  if (params) url.search = params.toString();
-  return url.href;
-}
-
 // ── Workflow schedules ─────────────────────────────────────────────────────────
 // One alarm per scheduled workflow, set to its next run. Alarms do not survive a Thunderbird restart, so
-// they are re-derived from the stored schedules and run times whenever the background loads. Missed runs
-// (and "startup" workflows) are caught up only on runtime.onStartup, after a delay that lets accounts sync.
+// they are re-derived from the stored schedules and run times on startup, install/update and schedule
+// edits. Missed runs (and "startup" workflows) are caught up only on runtime.onStartup, after a delay
+// that lets accounts sync.
 
 const SCHEDULE_ALARM_PREFIX = "workflow-schedule:";
 const STARTUP_DELAY_MINUTES = 1;
 const BUSY_RETRY_MINUTES = 5;
 
-// Syncs run one at a time: the load-time and onStartup syncs would otherwise race on the same alarms.
+// Syncs run one at a time: overlapping syncs would otherwise race on the same alarms.
 let scheduleSync: Promise<void> = Promise.resolve();
-void syncWorkflowSchedules(false);
 
 /** Bring the schedule alarms in line with the saved workflows; `atStartup` also queues due runs. */
 function syncWorkflowSchedules(atStartup: boolean): Promise<void> {
@@ -337,34 +362,35 @@ function syncWorkflowSchedules(atStartup: boolean): Promise<void> {
 async function doSyncWorkflowSchedules(atStartup: boolean): Promise<void> {
   try {
     const now = new Date();
-    const wanted = new Set<string>();
-    for (const workflow of await getWorkflows()) {
-      const { schedule } = workflow;
-      if (schedule.kind === "off") continue;
-      const name = SCHEDULE_ALARM_PREFIX + workflow.id;
-      wanted.add(name);
-      const times = await getWorkflowRunTimes(workflow.id);
+    const scheduled = (await getWorkflows()).filter((workflow) => workflow.schedule.kind !== "off");
+    const [alarms, runTimes] = await Promise.all([
+      browser.alarms.getAll(),
+      Promise.all(scheduled.map((workflow) => getWorkflowRunTimes(workflow.id))),
+    ]);
+    const existingAlarms = new Map(
+      alarms.filter((alarm) => alarm.name.startsWith(SCHEDULE_ALARM_PREFIX)).map((alarm) => [alarm.name, alarm]),
+    );
+    for (const [index, { id, schedule }] of scheduled.entries()) {
+      const name = SCHEDULE_ALARM_PREFIX + id;
+      const existing = existingAlarms.get(name);
+      existingAlarms.delete(name);
+      const times = runTimes[index];
       const due = isRunDue(schedule, times, now);
       if (atStartup && due && (schedule.kind === "startup" || schedule.catchUp)) {
         browser.alarms.create(name, { delayInMinutes: STARTUP_DELAY_MINUTES });
         continue;
       }
       // A due workflow with an alarm already queued is a pending catch-up or busy retry: keep it.
-      if (due && (await browser.alarms.get(name))) continue;
+      if (due && existing) continue;
       const next = nextRunTime(schedule, times, now);
       if (!next) {
-        await browser.alarms.clear(name);
-        continue;
-      }
-      const existing = await browser.alarms.get(name);
-      if (!existing || Math.abs(existing.scheduledTime - next.getTime()) > 1000) {
+        if (existing) await browser.alarms.clear(name);
+      } else if (!existing || Math.abs(existing.scheduledTime - next.getTime()) > 1000) {
         browser.alarms.create(name, { when: next.getTime() });
       }
     }
-    for (const alarm of await browser.alarms.getAll()) {
-      if (alarm.name.startsWith(SCHEDULE_ALARM_PREFIX) && !wanted.has(alarm.name))
-        await browser.alarms.clear(alarm.name);
-    }
+    // What is left belongs to deleted or unscheduled workflows.
+    await Promise.all([...existingAlarms.keys()].map((name) => browser.alarms.clear(name)));
   } catch (e) {
     console.error("WORKFLOW: could not update the schedules", e);
   }
@@ -372,11 +398,10 @@ async function doSyncWorkflowSchedules(atStartup: boolean): Promise<void> {
 
 /** A schedule alarm fired: run the workflow if it is (still) due, and queue its next run. */
 async function onScheduleAlarm(workflowId: string): Promise<void> {
-  const workflow = await getWorkflow(workflowId);
+  const [workflow, times] = await Promise.all([getWorkflow(workflowId), getWorkflowRunTimes(workflowId)]);
   if (!workflow || workflow.schedule.kind === "off") return;
   const name = SCHEDULE_ALARM_PREFIX + workflowId;
   const now = new Date();
-  const times = await getWorkflowRunTimes(workflowId);
   if (!isRunDue(workflow.schedule, times, now)) {
     await syncWorkflowSchedules(false);
     return;
@@ -388,11 +413,11 @@ async function onScheduleAlarm(workflowId: string): Promise<void> {
   }
   const next = nextRunTime(workflow.schedule, { ...times, lastStartedAt: now.toISOString() }, now);
   if (next) browser.alarms.create(name, { when: next.getTime() });
-  await runWorkflow(workflowId, true);
+  await startWorkflow(workflow, true);
 }
 
 async function openWorkflowEditor(): Promise<void> {
-  await createPopupWindow("workflows", extensionPageUrl("workflows.html"), 980, 760);
+  await createPopupWindow("workflows", extensionPageUrl("workflows.html"));
 }
 
 /** Open the results window for the last run (a finished run is already stored when this is called). */
@@ -405,7 +430,7 @@ async function openWorkflowResults(result?: WorkflowRunResult): Promise<void> {
       5000,
     );
   }
-  await createPopupWindow("workflowResults", extensionPageUrl("workflowResults.html"), 930, 760);
+  await createPopupWindow("workflowResults", extensionPageUrl("workflowResults.html"));
 }
 
 // ── Organise-folder confirmation popup ──────────────────────────────────────────
@@ -422,25 +447,18 @@ interface StoredConfirmPlan {
   workflow?: { runId: string; workflowName: string };
 }
 
-// storage.session survives background suspension but is cleared on browser restart (ideal here). Fall
-// back to storage.local on builds without a session area.
-const confirmPlanStore = browser.storage.session ?? browser.storage.local;
 const confirmPlanStorageKey = (planKey: string) => `organiseConfirmPlan:${planKey}`;
 // Maps an open confirmation window to its plan key, so closing the window cancels the plan (and resumes
 // its workflow). Persisted too: the background may have been suspended by the time the window closes.
 const confirmWindowStorageKey = (windowId: number) => `organiseConfirmWindow:${windowId}`;
 
 async function saveConfirmPlan(planKey: string, plan: StoredConfirmPlan): Promise<void> {
-  await confirmPlanStore.set({ [confirmPlanStorageKey(planKey)]: plan });
+  await sessionStore().set({ [confirmPlanStorageKey(planKey)]: plan });
 }
 
 /** Load and forget the plan key of a closed confirmation window. */
-async function takeConfirmWindowPlanKey(windowId: number): Promise<string | undefined> {
-  const key = confirmWindowStorageKey(windowId);
-  const stored = await confirmPlanStore.get(key);
-  const planKey = stored?.[key] as string | undefined;
-  if (planKey !== undefined) await confirmPlanStore.remove(key);
-  return planKey;
+function takeConfirmWindowPlanKey(windowId: number): Promise<string | undefined> {
+  return takeStored<string>(confirmWindowStorageKey(windowId));
 }
 
 /** A confirmation window closed: an unapplied plan is cancelled, and its workflow continues without moves. */
@@ -459,12 +477,12 @@ async function onConfirmWindowClosed(windowId: number): Promise<void> {
 
 async function loadConfirmPlan(planKey: string): Promise<StoredConfirmPlan | undefined> {
   const key = confirmPlanStorageKey(planKey);
-  const stored = await confirmPlanStore.get(key);
+  const stored = await sessionStore().get(key);
   return stored?.[key] as StoredConfirmPlan | undefined;
 }
 
 async function deleteConfirmPlan(planKey: string): Promise<void> {
-  await confirmPlanStore.remove(confirmPlanStorageKey(planKey));
+  await sessionStore().remove(confirmPlanStorageKey(planKey));
 }
 
 /** Open the confirmation popup for a plan and persist it so the window can fetch and apply it. */
@@ -486,9 +504,9 @@ async function openConfirmWindow(
 
   const url = extensionPageUrl("organiseConfirm.html", new URLSearchParams({ planKey }));
   try {
-    const win = await createPopupWindow("organiseConfirm", url, 930, 680);
+    const win = await createPopupWindow("organiseConfirm", url);
     if (win.id !== undefined) {
-      await confirmPlanStore.set({ [confirmWindowStorageKey(win.id)]: planKey });
+      await sessionStore().set({ [confirmWindowStorageKey(win.id)]: planKey });
     } else if (workflow) {
       console.warn("WORKFLOW: review window has no id; closing it will not resume the run");
     }
@@ -563,7 +581,7 @@ async function openReportWindow(workflowReport?: number): Promise<void> {
     if (folder?.path) params.set("path", folder.path);
     if (folder?.name) params.set("name", folder.name);
   }
-  await createPopupWindow("report", extensionPageUrl("reports.html", params), 930, 720);
+  await createPopupWindow("report", extensionPageUrl("reports.html", params));
 }
 
 async function runReport(

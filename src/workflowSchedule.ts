@@ -1,3 +1,4 @@
+import { HOUR_MS } from "./utils";
 import type { WorkflowRunTimes, WorkflowSchedule } from "./workflows";
 
 /**
@@ -6,11 +7,10 @@ import type { WorkflowRunTimes, WorkflowSchedule } from "./workflows";
  * duplicate trigger (alarm + startup catch-up) can never run a workflow twice.
  */
 
-const HOUR_MS = 60 * 60 * 1000;
 // Alarms may fire a little early; a run this close to its slot counts as on time.
 const EARLY_TOLERANCE_MS = 60 * 1000;
-// Never look further back than this for a missed daily slot (covers every weekday selection).
-const MAX_LOOKBACK_DAYS = 8;
+// Never walk further than this to find a daily slot (covers every weekday selection).
+const MAX_SEARCH_DAYS = 8;
 
 /** The moment scheduled times are counted from: the later of the last start and the last schedule edit. */
 function anchor(schedule: WorkflowSchedule, times: WorkflowRunTimes): number {
@@ -27,13 +27,18 @@ function dailySlot(schedule: WorkflowSchedule, day: Date): Date | null {
   return slot;
 }
 
-/** The latest daily slot at or before `now` (with tolerance), if any within the lookback. */
-function latestDailySlot(schedule: WorkflowSchedule, now: Date): Date | null {
-  for (let back = 0; back <= MAX_LOOKBACK_DAYS; back++) {
+/** The first daily slot accepted by `accept`, walking day by day from `now` in `direction`. */
+function findDailySlot(
+  schedule: WorkflowSchedule,
+  now: Date,
+  direction: 1 | -1,
+  accept: (slot: Date) => boolean,
+): Date | null {
+  for (let offset = 0; offset <= MAX_SEARCH_DAYS; offset++) {
     const day = new Date(now);
-    day.setDate(now.getDate() - back);
+    day.setDate(now.getDate() + direction * offset);
     const slot = dailySlot(schedule, day);
-    if (slot && slot.getTime() <= now.getTime() + EARLY_TOLERANCE_MS) return slot;
+    if (slot && accept(slot)) return slot;
   }
   return null;
 }
@@ -53,7 +58,8 @@ export function isRunDue(schedule: WorkflowSchedule, times: WorkflowRunTimes, no
     case "startup":
       return !times.lastStartedAt || !sameLocalDay(new Date(times.lastStartedAt), now);
     case "daily": {
-      const slot = latestDailySlot(schedule, now);
+      // The latest slot at or before now (alarms may fire a little early).
+      const slot = findDailySlot(schedule, now, -1, (s) => s.getTime() <= now.getTime() + EARLY_TOLERANCE_MS);
       return slot !== null && slot.getTime() > anchor(schedule, times);
     }
     case "interval":
@@ -68,13 +74,7 @@ export function nextRunTime(schedule: WorkflowSchedule, times: WorkflowRunTimes,
     case "startup":
       return null;
     case "daily":
-      for (let ahead = 0; ahead <= MAX_LOOKBACK_DAYS; ahead++) {
-        const day = new Date(now);
-        day.setDate(now.getDate() + ahead);
-        const slot = dailySlot(schedule, day);
-        if (slot && slot.getTime() > now.getTime()) return slot;
-      }
-      return null;
+      return findDailySlot(schedule, now, 1, (slot) => slot.getTime() > now.getTime());
     case "interval": {
       const intervalMs = schedule.intervalHours * HOUR_MS;
       const next = anchor(schedule, times) + intervalMs;

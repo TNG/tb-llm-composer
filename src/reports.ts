@@ -1,13 +1,15 @@
 import {
   type AccountInfo,
-  getAllFolderPaths,
-  isLocalFoldersAccount,
-  listAccountInfos,
+  loadAccountsWithFallback,
+  loadFolderPathsWithFallback,
+  reportAccountScope,
+  reportAccounts,
   resolveFolderPath,
 } from "./emailOrganising";
 import type { AgenticProgress } from "./llmConnection";
 import { getPluginOptions } from "./optionsParams";
 import { rememberPopupSize } from "./popupSize";
+import { copyReportText, downloadReport, handleCitationClick } from "./reportExport";
 import type { ReportRequest } from "./reportGeneration";
 import { renderReportHtml, stripCitations } from "./reportMarkdown";
 import { deletePrompt, getSavedPrompts, savePrompt } from "./reportPrompts";
@@ -43,8 +45,8 @@ let selectedFolder: { accountId: string; path: string; name: string } | null = f
 // The listed mail accounts, in Thunderbird's order, and the ones the report searches. Defaults to the
 // account of the folder the window was opened from (or every listed account without a folder context).
 let accounts: AccountInfo[] = [];
-// Whether `accounts` is every account; if some are hidden, "all listed" must be sent as an explicit list.
-let listsEveryAccount = true;
+// Count of every account, hidden ones included: if some are hidden, "all listed" is sent as an explicit list.
+let totalAccountCount = 0;
 let selectedAccountIds = new Set<string>();
 // The user's last single-folder choice, restored when going back from several accounts to one.
 let folderOnlyPreferred = true;
@@ -98,9 +100,9 @@ async function init(): Promise<void> {
   }
   if (selectedFolderNameEl) selectedFolderNameEl.textContent = selectedFolder?.name ?? "Choose folder";
   try {
-    const allAccounts = await loadAccounts();
-    accounts = options.reportIncludeLocalFolders ? allAccounts : allAccounts.filter((a) => !isLocalFoldersAccount(a));
-    listsEveryAccount = accounts.length === allAccounts.length;
+    const allAccounts = await loadAccountsWithFallback();
+    accounts = reportAccounts(allAccounts, options.reportIncludeLocalFolders);
+    totalAccountCount = allAccounts.length;
   } catch (e) {
     console.error("REPORT-WINDOW: could not load accounts", e);
   }
@@ -188,10 +190,7 @@ async function preloadWorkflowReport(): Promise<boolean> {
     selectedFolder = { ...request.folder, name: request.folder.path };
     if (selectedFolderNameEl) selectedFolderNameEl.textContent = request.folder.path;
   }
-  pushReportVersion(entry.report);
-  hasReport = true;
-  newReportBtn.hidden = false;
-  if (refineControl) refineControl.hidden = false;
+  showNewReport(entry.report);
   document.title = `${entry.title} — ${document.title}`;
   return true;
 }
@@ -212,11 +211,7 @@ function onReportResult(result: { report?: string; error?: string }): void {
     setStatus("The model returned an empty report. Nothing was changed — try again or adjust your request.");
     return;
   }
-  pushReportVersion(report);
-  hasReport = true;
-  newReportBtn.hidden = false;
-  // A report now exists, so reveal the "refine without search" option.
-  if (refineControl) refineControl.hidden = false;
+  showNewReport(report);
   setStatus("Report ready. Type a follow-up and click Create to refine it, or start a new report.");
 }
 
@@ -420,18 +415,6 @@ function accountRow(
   return row;
 }
 
-/** Load the mail accounts, falling back to the background script if the direct API call fails. */
-async function loadAccounts(): Promise<AccountInfo[]> {
-  try {
-    return await listAccountInfos();
-  } catch (directError) {
-    console.warn("REPORT-WINDOW: direct account lookup failed, trying background fallback:", directError);
-  }
-  const response = await browser.runtime.sendMessage({ type: "get-accounts" });
-  if (!Array.isArray(response)) throw new Error("Invalid account response from background script.");
-  return response as AccountInfo[];
-}
-
 // ── Folder picker ───────────────────────────────────────────────────────────────
 
 /** Accordion toggle for the folder list: closed → load and show; open → hide. */
@@ -457,7 +440,7 @@ async function populateFolderList(): Promise<void> {
 
   let paths: string[];
   try {
-    paths = await loadFolderPaths(singleSelectedAccount() ?? undefined);
+    paths = await loadFolderPathsWithFallback(singleSelectedAccount() ?? undefined);
   } catch (e) {
     console.error("REPORT-WINDOW: could not load folder paths", e);
     setStatus("Could not load folders.");
@@ -506,20 +489,6 @@ async function selectFolder(path: string): Promise<void> {
   selectedFolder = { accountId, path, name };
   if (selectedFolderNameEl) selectedFolderNameEl.textContent = name;
   closeFolderList();
-}
-
-/** Load `accountId`'s (or every) folder path, falling back to the background script if the direct API call fails. */
-async function loadFolderPaths(accountId?: string): Promise<string[]> {
-  try {
-    return await getAllFolderPaths(accountId);
-  } catch (directError) {
-    console.warn("REPORT-WINDOW: direct folder-path lookup failed, trying background fallback:", directError);
-  }
-  const response = await browser.runtime.sendMessage({ type: "get-folder-paths", accountId });
-  if (!Array.isArray(response) || response.some((path) => typeof path !== "string")) {
-    throw new Error("Invalid folder path response from background script.");
-  }
-  return response as string[];
 }
 
 function setBusy(value: boolean): void {
@@ -577,10 +546,7 @@ async function onCreate(): Promise<void> {
     return;
   }
   const targetFolder = folderOnly ? selectedFolder : null;
-  // Every account selected (none hidden by the options) = no restriction, which also covers accounts
-  // added after the window opened.
   const chosenAccounts = accounts.filter((a) => selectedAccountIds.has(a.id));
-  const restrictAccounts = chosenAccounts.length < accounts.length || !listsEveryAccount;
   // With a report already present, keep talking to the same agent instead of starting over.
   const continueConversation = hasReport;
   // Only meaningful when refining an existing report; the checkbox is disabled until then.
@@ -591,8 +557,7 @@ async function onCreate(): Promise<void> {
     days,
     folderOnly,
     folder: targetFolder ? { accountId: targetFolder.accountId, path: targetFolder.path } : null,
-    accountIds: restrictAccounts ? chosenAccounts.map((a) => a.id) : [],
-    accountNames: restrictAccounts ? chosenAccounts.map((a) => a.name) : [],
+    ...reportAccountScope(chosenAccounts, totalAccountCount),
   };
 
   setBusy(true);
@@ -640,13 +605,12 @@ async function onNewReport(): Promise<void> {
   setStatus("Started a new report. Enter a request and click Create.");
 }
 
-/** Current local date as YYYY-MM-DD, for use in the saved report filename. */
-function localDateYmd(): string {
-  const now = new Date();
-  const yyyy = `${now.getFullYear()}`;
-  const mm = `${now.getMonth() + 1}`.padStart(2, "0");
-  const dd = `${now.getDate()}`.padStart(2, "0");
-  return `${yyyy}-${mm}-${dd}`;
+/** Show a new report version and switch the window to "refine" mode (New report, refine options). */
+function showNewReport(text: string): void {
+  pushReportVersion(text);
+  hasReport = true;
+  newReportBtn.hidden = false;
+  if (refineControl) refineControl.hidden = false;
 }
 
 /** Append a newly generated/refined report as a version and show it. */
@@ -688,61 +652,25 @@ function clearReport(): void {
 
 /** Open or reply to the email behind a clicked citation chip. */
 async function onReportOutputClick(event: MouseEvent): Promise<void> {
-  const target = event.target as HTMLElement | null;
-  const button = target?.closest<HTMLButtonElement>(".email-open, .email-reply");
-  if (!button) return;
-  const id = Number(button.dataset.emailId);
-  if (!Number.isFinite(id)) return;
-
-  const reply = button.classList.contains("email-reply");
-  const response = (await browser.runtime
-    .sendMessage({ type: reply ? "reply-email" : "open-email", id })
-    .catch((e: unknown) => ({ error: (e as Error).message }))) as { ok?: true; error?: string } | undefined;
-  if (response?.error) {
-    setStatus(response.error);
-  } else {
-    setStatus(reply ? "Opened a reply to the cited email." : "Opened the cited email.");
-  }
+  const status = await handleCitationClick(event);
+  if (status) setStatus(status);
 }
 
-/** Download the current report as a text or markdown file via a temporary object URL. */
+/** Download the current report as a text or markdown file. */
 function saveReport(extension: "txt" | "md"): void {
-  // Exports are plain text: the `email:` citation ids only resolve in this Thunderbird session.
-  const content = stripCitations(currentReportText);
-  if (!content) {
+  if (!stripCitations(currentReportText)) {
     setStatus("Nothing to save yet.");
     return;
   }
-  const mimeType = extension === "md" ? "text/markdown" : "text/plain";
-  const blob = new Blob([content], { type: `${mimeType};charset=utf-8` });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = `llm-composer-report-${localDateYmd()}.${extension}`;
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  URL.revokeObjectURL(url);
+  downloadReport(currentReportText, "llm-composer-report", extension);
   setStatus(`Report saved as .${extension}.`);
 }
 
 async function onCopy(): Promise<void> {
-  const content = stripCitations(currentReportText);
-  if (!content) {
+  if (!stripCitations(currentReportText)) {
     setStatus("Nothing to copy yet.");
     return;
   }
-  try {
-    await navigator.clipboard.writeText(content);
-    setStatus("Report copied to clipboard.");
-  } catch {
-    // Fallback for environments without async clipboard access.
-    const scratch = document.createElement("textarea");
-    scratch.value = content;
-    document.body.appendChild(scratch);
-    scratch.select();
-    document.execCommand("copy");
-    scratch.remove();
-    setStatus("Report copied to clipboard.");
-  }
+  await copyReportText(currentReportText);
+  setStatus("Report copied to clipboard.");
 }

@@ -1,6 +1,7 @@
 import { afterAll, beforeEach, describe, expect, type Mock, test, vi } from "vitest";
 import type { OrganisePlan } from "../emailOrganising";
 import { defaultSchedule, type Workflow, type WorkflowRunResult } from "../workflows";
+import { memoryStorage } from "./testUtils";
 
 const { planOrganiseFolderMock, resolveFolderPathMock, generateReportMock } = vi.hoisted(() => ({
   planOrganiseFolderMock: vi.fn(),
@@ -32,16 +33,6 @@ vi.mock("../optionsParams", async () => {
 import { resumeWorkflowRun, startWorkflowRun, toReportRequest, type WorkflowRunUi } from "../workflowRunner";
 
 const originalBrowser = global.browser;
-
-function memoryStorage() {
-  const data: Record<string, unknown> = {};
-  return {
-    data,
-    get: vi.fn(async (key: string) => (key in data ? { [key]: data[key] } : {})),
-    set: vi.fn(async (items: Record<string, unknown>) => void Object.assign(data, items)),
-    remove: vi.fn(async (key: string) => void delete data[key]),
-  };
-}
 
 const singlePlan = (accountId: string, messageId: number): OrganisePlan => ({
   entries: [{ messageId, author: "a", subject: "s", proposedFolderIndex: 0, viaPreFilter: false, sourceIndex: 0 }],
@@ -207,21 +198,21 @@ describe("report requests from workflow steps", () => {
   };
 
   test("no account restriction when every listed account is searched", () => {
-    expect(toReportRequest(step, accounts, true)).toMatchObject({ accountIds: [], folderOnly: false });
-    expect(toReportRequest({ ...step, accountIds: ["work", "home"] }, accounts, true).accountIds).toEqual([]);
+    expect(toReportRequest(step, accounts, 2)).toMatchObject({ accountIds: [], folderOnly: false });
+    expect(toReportRequest({ ...step, accountIds: ["work", "home"] }, accounts, 2).accountIds).toEqual([]);
   });
 
   test("an explicit list when only some accounts are chosen, or some are hidden", () => {
-    expect(toReportRequest({ ...step, accountIds: ["home"] }, accounts, true)).toMatchObject({
+    expect(toReportRequest({ ...step, accountIds: ["home"] }, accounts, 2)).toMatchObject({
       accountIds: ["home"],
       accountNames: ["Home"],
     });
-    expect(toReportRequest(step, accounts, false).accountIds).toEqual(["work", "home"]);
+    expect(toReportRequest(step, accounts, 3).accountIds).toEqual(["work", "home"]);
   });
 
   test("a single-folder step searches that folder's account", () => {
     const folder = { accountId: "home", path: "/INBOX/GitHub" };
-    expect(toReportRequest({ ...step, folderOnly: true, folder }, accounts, true)).toEqual({
+    expect(toReportRequest({ ...step, folderOnly: true, folder }, accounts, 2)).toEqual({
       prompt: "p",
       days: 2,
       folderOnly: true,
@@ -234,13 +225,13 @@ describe("report requests from workflow steps", () => {
   test("a since-last-run step covers the time since the last completed run, else its days", () => {
     const now = new Date("2026-12-04T09:00:00Z");
     const last = "2026-12-03T21:00:00Z";
-    expect(toReportRequest({ ...step, sinceLastRun: true }, accounts, true, last, now)).toMatchObject({
+    expect(toReportRequest({ ...step, sinceLastRun: true }, accounts, 2, last, now)).toMatchObject({
       days: 0.5,
       since: last,
     });
-    const firstRun = toReportRequest({ ...step, sinceLastRun: true }, accounts, true, undefined, now);
+    const firstRun = toReportRequest({ ...step, sinceLastRun: true }, accounts, 2, undefined, now);
     expect(firstRun.days).toBe(2);
     expect(firstRun.since).toBeUndefined();
-    expect(toReportRequest(step, accounts, true, last, now).days).toBe(2);
+    expect(toReportRequest(step, accounts, 2, last, now).days).toBe(2);
   });
 });

@@ -260,6 +260,49 @@ export function isLocalFoldersAccount(account: AccountInfo): boolean {
   return account.type === "none" || account.type === "local";
 }
 
+/** The accounts offered for report scopes: Local Folders only when the report options include it. */
+export function reportAccounts(all: AccountInfo[], includeLocalFolders: boolean): AccountInfo[] {
+  return includeLocalFolders ? all : all.filter((account) => !isLocalFoldersAccount(account));
+}
+
+/**
+ * The account restriction of a report searching `chosen`: none when that is every account (which also
+ * covers accounts added later), else the explicit list.
+ */
+export function reportAccountScope(
+  chosen: AccountInfo[],
+  totalAccounts: number,
+): { accountIds: string[]; accountNames: string[] } {
+  if (chosen.length >= totalAccounts) return { accountIds: [], accountNames: [] };
+  return { accountIds: chosen.map((a) => a.id), accountNames: chosen.map((a) => a.name) };
+}
+
+/** Accounts for an extension page: the direct API, else via the background script. */
+export async function loadAccountsWithFallback(): Promise<AccountInfo[]> {
+  try {
+    return await listAccountInfos();
+  } catch (directError) {
+    console.warn("ACCOUNTS: direct account lookup failed, trying background fallback:", directError);
+  }
+  const response = await browser.runtime.sendMessage({ type: "get-accounts" });
+  if (!Array.isArray(response)) throw new Error("Invalid account response from background script.");
+  return response as AccountInfo[];
+}
+
+/** `accountId`'s (or every) folder path for an extension page: the direct API, else via the background script. */
+export async function loadFolderPathsWithFallback(accountId?: string): Promise<string[]> {
+  try {
+    return await getAllFolderPaths(accountId);
+  } catch (directError) {
+    console.warn("ACCOUNTS: direct folder-path lookup failed, trying background fallback:", directError);
+  }
+  const response = await browser.runtime.sendMessage({ type: "get-folder-paths", accountId });
+  if (!Array.isArray(response) || response.some((path) => typeof path !== "string")) {
+    throw new Error("Invalid folder path response from background script.");
+  }
+  return response as string[];
+}
+
 /**
  * A resolver for many folder paths at once: each resolves in `preferredAccountId` if it exists there,
  * else in the first account that has it. Accounts are listed once and each account's folder tree is

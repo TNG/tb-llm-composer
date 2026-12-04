@@ -18,7 +18,7 @@ import {
   reportToolDefinitions,
 } from "./reportTools";
 import { currentTrace, type TraceRequestInfo, withReportTrace } from "./reportTrace";
-import { stripThinkTags } from "./utils";
+import { DAY_MS, localDateYmd, stripThinkTags } from "./utils";
 
 export interface ReportRequest {
   prompt: string;
@@ -43,8 +43,6 @@ export interface ReportSession {
   scope: ReportScope;
 }
 
-const DAY_MS = 24 * 60 * 60 * 1000;
-
 /** Build the scope-describing user preamble for the run. */
 function buildScopePreamble(request: ReportRequest): string {
   const names = request.accountNames?.length ? request.accountNames : (request.accountIds ?? []);
@@ -59,17 +57,10 @@ function buildScopePreamble(request: ReportRequest): string {
     request.since
       ? `Time window: messages since the previous run of this report (${new Date(request.since).toLocaleString()}) by default.`
       : `Time window: messages from the last ${request.days} day(s) by default.`,
-    `Default date range (computed now): ${toLocalDateYmd(fromDate)} to ${toLocalDateYmd(runDate)}.`,
-    `Report run date: ${toLocalDateYmd(runDate)}.`,
+    `Default date range (computed now): ${localDateYmd(fromDate)} to ${localDateYmd(runDate)}.`,
+    `Report run date: ${localDateYmd(runDate)}.`,
     "If your report includes a date range or generated-on line, use these exact dates.",
   ].join("\n");
-}
-
-function toLocalDateYmd(date: Date): string {
-  const yyyy = `${date.getFullYear()}`;
-  const mm = `${date.getMonth() + 1}`.padStart(2, "0");
-  const dd = `${date.getDate()}`.padStart(2, "0");
-  return `${yyyy}-${mm}-${dd}`;
 }
 
 /**
