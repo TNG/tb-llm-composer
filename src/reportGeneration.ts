@@ -23,6 +23,8 @@ import { stripThinkTags } from "./utils";
 export interface ReportRequest {
   prompt: string;
   days: number;
+  /** Set when `days` was derived from a start time (ISO), e.g. a workflow's previous run; described to the model. */
+  since?: string;
   folderOnly: boolean;
   folder: { accountId: string; path: string } | null;
   /** Accounts to search when not folder-only; empty (or absent) = every account. */
@@ -54,7 +56,9 @@ function buildScopePreamble(request: ReportRequest): string {
   const fromDate = new Date(runDate.getTime() - request.days * DAY_MS);
   return [
     `Search scope: ${scopeText}.`,
-    `Time window: messages from the last ${request.days} day(s) by default.`,
+    request.since
+      ? `Time window: messages since the previous run of this report (${new Date(request.since).toLocaleString()}) by default.`
+      : `Time window: messages from the last ${request.days} day(s) by default.`,
     `Default date range (computed now): ${toLocalDateYmd(fromDate)} to ${toLocalDateYmd(runDate)}.`,
     `Report run date: ${toLocalDateYmd(runDate)}.`,
     "If your report includes a date range or generated-on line, use these exact dates.",

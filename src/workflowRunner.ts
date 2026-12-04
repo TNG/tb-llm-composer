@@ -12,8 +12,10 @@ import type { AgenticProgress } from "./llmConnection";
 import { getPluginOptions } from "./optionsParams";
 import { generateReport, type ReportRequest } from "./reportGeneration";
 import {
+  getWorkflowRunTimes,
   LAST_RESULT_KEY,
   reportStepTitle,
+  updateWorkflowRunTimes,
   type Workflow,
   type WorkflowOrganiseOutcome,
   type WorkflowReportOutcome,
@@ -90,6 +92,8 @@ export async function startWorkflowRun(
     organise: [],
     reports: workflow.reports,
   };
+  // Recorded at the start so a failing or cancelled scheduled run is not retried over and over.
+  await updateWorkflowRunTimes(workflow.id, { lastStartedAt: state.startedAt });
   const plans: OrganisePlan[] = [];
   const sourceLabels: string[] = [];
   const total = workflow.organise.length;
@@ -171,11 +175,13 @@ async function runReports(state: WorkflowRunState, signal: AbortSignal, ui: Work
     ? allAccounts
     : allAccounts.filter((account) => !isLocalFoldersAccount(account));
   const listsEveryAccount = listed.length === allAccounts.length;
+  const { lastCompletedStartedAt } = await getWorkflowRunTimes(state.workflowId);
+  const now = new Date();
 
   const reports: WorkflowReportOutcome[] = [];
   for (const [index, step] of state.reports.entries()) {
     const title = reportStepTitle(step, index);
-    const request = toReportRequest(step, listed, listsEveryAccount);
+    const request = toReportRequest(step, listed, listsEveryAccount, lastCompletedStartedAt, now);
     if (signal.aborted) {
       reports.push({ title, request, error: "Cancelled." });
       continue;
@@ -208,24 +214,44 @@ async function runReports(state: WorkflowRunState, signal: AbortSignal, ui: Work
     aborted: signal.aborted,
   };
   await browser.storage.local.set({ [LAST_RESULT_KEY]: result });
+  // The next "since last run" window starts where this run started, so nothing in between is missed.
+  if (!result.aborted) await updateWorkflowRunTimes(state.workflowId, { lastCompletedStartedAt: state.startedAt });
   await ui.showResults(result);
   return "finished";
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** The step's time window: since `lastRunAt` when asked for and known, else its fixed number of days. */
+function timeWindow(
+  step: WorkflowReportStep,
+  lastRunAt: string | undefined,
+  now: Date,
+): Pick<ReportRequest, "days" | "since"> {
+  const since = step.sinceLastRun && lastRunAt ? Date.parse(lastRunAt) : Number.NaN;
+  if (Number.isNaN(since) || since >= now.getTime()) return { days: step.days };
+  // Fractional days work throughout the report tools; rounded to keep the scope readable.
+  return { days: Math.max(0.01, Math.round(((now.getTime() - since) / DAY_MS) * 100) / 100), since: lastRunAt };
 }
 
 /**
  * Build the report request for a step, with the same account semantics as the report window: no
  * restriction when every listed account is searched (and none is hidden), else an explicit list.
+ * `lastRunAt` is when the workflow's last completed run started (for "since last run" steps).
  */
 export function toReportRequest(
   step: WorkflowReportStep,
   listedAccounts: AccountInfo[],
   listsEveryAccount: boolean,
+  lastRunAt?: string,
+  now = new Date(),
 ): ReportRequest {
   const nameOf = (id: string) => listedAccounts.find((a) => a.id === id)?.name ?? id;
+  const range = timeWindow(step, lastRunAt, now);
   if (step.folderOnly && step.folder) {
     return {
       prompt: step.prompt,
-      days: step.days,
+      ...range,
       folderOnly: true,
       folder: step.folder,
       accountIds: [step.folder.accountId],
@@ -236,7 +262,7 @@ export function toReportRequest(
   const restrict = chosen.length < listedAccounts.length || !listsEveryAccount;
   return {
     prompt: step.prompt,
-    days: step.days,
+    ...range,
     folderOnly: false,
     folder: null,
     accountIds: restrict ? chosen.map((a) => a.id) : [],

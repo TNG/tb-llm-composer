@@ -19,12 +19,22 @@
         --hover-bg: color-mix(in srgb, CanvasText 12%, Canvas);
         --danger: #d9534f;
       }
+      /* Fixed-height page with one scrolling region (as in reports.html / organiseConfirm.html): a page
+         that grows with its content lets Thunderbird resize the popup to fit it on the first click,
+         which made the window jump. */
+      html,
+      body {
+        height: 100%;
+      }
       body {
         font: message-box;
         margin: 0;
         padding: 16px;
         color: var(--fg);
         background: var(--bg);
+        box-sizing: border-box;
+        display: flex;
+        flex-direction: column;
       }
       h1 {
         font-size: 18px;
@@ -35,6 +45,19 @@
         font-size: 13px;
         color: var(--muted);
         margin: 0 0 12px;
+      }
+      h1,
+      .subtitle,
+      #status {
+        flex: 0 0 auto;
+      }
+      /* `flex-basis: 0` sizes the list by the free space only, never by its content; the stable gutter
+         keeps the cards from shifting sideways when a scrollbar appears. */
+      #results {
+        flex: 1 1 0;
+        min-height: 120px;
+        overflow-y: auto;
+        scrollbar-gutter: stable;
       }
       h2 {
         font-size: 15px;

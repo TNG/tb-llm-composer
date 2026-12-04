@@ -1,6 +1,14 @@
 import { afterAll, beforeEach, describe, expect, test, vi } from "vitest";
 import { applyOrganisePlan, mergeOrganisePlans, type OrganisePlan } from "../emailOrganising";
-import { deleteWorkflow, getWorkflow, getWorkflows, reportStepTitle, saveWorkflow, type Workflow } from "../workflows";
+import {
+  defaultSchedule,
+  deleteWorkflow,
+  getWorkflow,
+  getWorkflows,
+  reportStepTitle,
+  saveWorkflow,
+  type Workflow,
+} from "../workflows";
 
 const originalBrowser = global.browser;
 
@@ -22,7 +30,13 @@ function memoryStorage(initial: Record<string, unknown> = {}) {
   };
 }
 
-const workflow = (id: string, name = id): Workflow => ({ id, name, organise: [], reports: [] });
+const workflow = (id: string, name = id): Workflow => ({
+  id,
+  name,
+  organise: [],
+  reports: [],
+  schedule: defaultSchedule(),
+});
 
 afterAll(() => {
   global.browser = originalBrowser;
@@ -30,9 +44,11 @@ afterAll(() => {
 
 describe("workflow storage", () => {
   let sync: ReturnType<typeof memoryStorage>;
+  let local: ReturnType<typeof memoryStorage>;
   beforeEach(() => {
     sync = memoryStorage();
-    global.browser = { storage: { sync } } as unknown as typeof browser;
+    local = memoryStorage();
+    global.browser = { storage: { sync, local } } as unknown as typeof browser;
   });
 
   test("saves each workflow under its own key and keeps the creation order", async () => {
@@ -48,11 +64,13 @@ describe("workflow storage", () => {
   test("deleting removes both the index entry and the data", async () => {
     await saveWorkflow(workflow("a"));
     await saveWorkflow(workflow("b"));
+    local.data["workflowRunTimes:a"] = { lastStartedAt: "2026-01-01T00:00:00Z" };
     await deleteWorkflow("a");
 
     expect(sync.data.workflowIds).toEqual(["b"]);
     expect(sync.data["workflow:a"]).toBeUndefined();
     expect(await getWorkflow("a")).toBeNull();
+    expect(local.data["workflowRunTimes:a"]).toBeUndefined();
   });
 
   test("normalises partial or broken stored data instead of failing", async () => {
@@ -70,12 +88,41 @@ describe("workflow storage", () => {
     expect(loaded.organise).toEqual([{ folder: { accountId: "acc", path: "/INBOX" } }]);
     // A folder-only report without a folder falls back to an all-accounts search.
     expect(loaded.reports).toEqual([
-      { name: "", prompt: "Todos", days: 1, folderOnly: false, folder: null, accountIds: [] },
+      { name: "", prompt: "Todos", days: 1, sinceLastRun: false, folderOnly: false, folder: null, accountIds: [] },
     ]);
+    // Workflows saved before schedules existed are manual-only, and nothing counts as missed.
+    expect(loaded.schedule).toMatchObject({ kind: "off", changedAt: new Date(0).toISOString() });
+  });
+
+  test("normalises a stored schedule", async () => {
+    sync.data.workflowIds = ["s"];
+    sync.data["workflow:s"] = {
+      id: "s",
+      name: "S",
+      organise: [],
+      reports: [],
+      schedule: { kind: "daily", time: "25:00", weekdays: [5, 1, 1, 9], intervalHours: -1, catchUp: false },
+    };
+    const [loaded] = await getWorkflows();
+    expect(loaded.schedule).toMatchObject({
+      kind: "daily",
+      time: "08:00",
+      weekdays: [1, 5],
+      intervalHours: 4,
+      catchUp: false,
+    });
   });
 
   test("report step titles fall back to the prompt, then to the position", () => {
-    const step = { name: "", prompt: "", days: 1, folderOnly: false, folder: null, accountIds: [] };
+    const step = {
+      name: "",
+      prompt: "",
+      days: 1,
+      sinceLastRun: false,
+      folderOnly: false,
+      folder: null,
+      accountIds: [],
+    };
     expect(reportStepTitle({ ...step, name: " Digest " }, 0)).toBe("Digest");
     expect(reportStepTitle({ ...step, prompt: "List my open todos" }, 0)).toBe("List my open todos");
     expect(reportStepTitle(step, 2)).toBe("Report 3");
