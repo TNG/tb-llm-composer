@@ -21,6 +21,15 @@ export type PopupName = "report" | "organiseConfirm" | "summary" | "workflows" |
 
 const storageKey = (name: PopupName): string => `popupSize:${name}`;
 
+/** First-use size of each popup, before the user has resized it. */
+const DEFAULT_SIZES: Record<PopupName, PopupSize> = {
+  report: { width: 930, height: 720 },
+  organiseConfirm: { width: 930, height: 680 },
+  summary: { width: 640, height: 720 },
+  workflows: { width: 980, height: 760 },
+  workflowResults: { width: 930, height: 760 },
+};
+
 // Guards against persisting a degenerate size (minimized/collapsed window) that we could never
 // recover from, since it would be restored on every subsequent open.
 const MIN_WIDTH = 480;
@@ -64,12 +73,18 @@ export function rememberPopupSize(name: PopupName): void {
  * size after the window is on screen, and a late second resize is exactly what makes the window jump
  * under the user's cursor. Asking for the remembered size instead means there is nothing to correct.
  */
-export async function createPopupWindow(
-  name: PopupName,
-  url: string,
-  width: number,
-  height: number,
-): Promise<browser.windows.Window> {
-  const size = await getRememberedPopupSize(name, { width, height });
+export async function createPopupWindow(name: PopupName, url: string): Promise<browser.windows.Window> {
+  const size = await getRememberedPopupSize(name, DEFAULT_SIZES[name]);
   return browser.windows.create({ type: "popup", url, ...size });
+}
+
+/**
+ * URL of an extension page in public/. They sit next to the options page, so resolve relative to it:
+ * that is right in both the repo (paths prefixed with build/) and the packaged build/ folder.
+ */
+export function extensionPageUrl(page: string, params?: URLSearchParams): string {
+  const optionsPage = browser.runtime.getManifest().options_ui?.page ?? "public/options.html";
+  const url = new URL(page, browser.runtime.getURL(optionsPage));
+  if (params) url.search = params.toString();
+  return url.href;
 }

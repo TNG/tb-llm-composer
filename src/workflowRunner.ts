@@ -1,23 +1,25 @@
 import {
   type AccountInfo,
-  isLocalFoldersAccount,
   listAccountInfos,
   mergeOrganisePlans,
   type OrganisePlan,
   type OrganiseResult,
   planOrganiseFolder,
+  reportAccountScope,
+  reportAccounts,
   resolveFolderPath,
 } from "./emailOrganising";
 import type { AgenticProgress } from "./llmConnection";
 import { getPluginOptions } from "./optionsParams";
 import { generateReport, type ReportRequest } from "./reportGeneration";
+import { sessionStore, takeStored } from "./sessionStore";
+import { DAY_MS } from "./utils";
 import {
   getWorkflowRunTimes,
   LAST_RESULT_KEY,
   reportStepTitle,
   updateWorkflowRunTimes,
   type Workflow,
-  type WorkflowOrganiseOutcome,
   type WorkflowReportOutcome,
   type WorkflowReportStep,
   type WorkflowRunResult,
@@ -32,14 +34,9 @@ import {
  */
 
 /** A run waiting for its combined review; persisted because the background may be suspended meanwhile. */
-export interface WorkflowRunState {
-  runId: string;
-  workflowId: string;
-  workflowName: string;
-  startedAt: string;
-  organise: WorkflowOrganiseOutcome[];
+export type WorkflowRunState = Omit<WorkflowRunResult, "finishedAt" | "reports" | "aborted"> & {
   reports: WorkflowReportStep[];
-}
+};
 
 /** Callbacks into the background UI (toolbar progress, popups). */
 export interface WorkflowRunUi {
@@ -51,21 +48,15 @@ export interface WorkflowRunUi {
 
 export type WorkflowRunOutcome = "awaiting-review" | "finished" | "aborted";
 
-// storage.session survives background suspension but is cleared on restart; fall back to storage.local.
-const runStore = () => browser.storage.session ?? browser.storage.local;
 const runStateKey = (runId: string) => `workflowRun:${runId}`;
 
 async function saveRunState(state: WorkflowRunState): Promise<void> {
-  await runStore().set({ [runStateKey(state.runId)]: state });
+  await sessionStore().set({ [runStateKey(state.runId)]: state });
 }
 
 /** Load and remove a pending run, so a review can only resume it once. */
-async function takeRunState(runId: string): Promise<WorkflowRunState | undefined> {
-  const key = runStateKey(runId);
-  const stored = await runStore().get(key);
-  const state = stored?.[key] as WorkflowRunState | undefined;
-  if (state) await runStore().remove(key);
-  return state;
+function takeRunState(runId: string): Promise<WorkflowRunState | undefined> {
+  return takeStored<WorkflowRunState>(runStateKey(runId));
 }
 
 function isAbortError(e: unknown): boolean {
@@ -169,19 +160,18 @@ export async function discardWorkflowRun(runId: string): Promise<void> {
 
 /** Run the report steps in order, then store and show the results. */
 async function runReports(state: WorkflowRunState, signal: AbortSignal, ui: WorkflowRunUi): Promise<"finished"> {
-  const options = await getPluginOptions();
-  const allAccounts = await listAccountInfos();
-  const listed = options.reportIncludeLocalFolders
-    ? allAccounts
-    : allAccounts.filter((account) => !isLocalFoldersAccount(account));
-  const listsEveryAccount = listed.length === allAccounts.length;
-  const { lastCompletedStartedAt } = await getWorkflowRunTimes(state.workflowId);
+  const [options, allAccounts, { lastCompletedStartedAt }] = await Promise.all([
+    getPluginOptions(),
+    listAccountInfos(),
+    getWorkflowRunTimes(state.workflowId),
+  ]);
+  const listed = reportAccounts(allAccounts, options.reportIncludeLocalFolders);
   const now = new Date();
 
   const reports: WorkflowReportOutcome[] = [];
   for (const [index, step] of state.reports.entries()) {
     const title = reportStepTitle(step, index);
-    const request = toReportRequest(step, listed, listsEveryAccount, lastCompletedStartedAt, now);
+    const request = toReportRequest(step, listed, allAccounts.length, lastCompletedStartedAt, now);
     if (signal.aborted) {
       reports.push({ title, request, error: "Cancelled." });
       continue;
@@ -204,13 +194,9 @@ async function runReports(state: WorkflowRunState, signal: AbortSignal, ui: Work
   }
 
   const result: WorkflowRunResult = {
-    runId: state.runId,
-    workflowId: state.workflowId,
-    workflowName: state.workflowName,
-    startedAt: state.startedAt,
-    finishedAt: new Date().toISOString(),
-    organise: state.organise,
+    ...state,
     reports,
+    finishedAt: new Date().toISOString(),
     aborted: signal.aborted,
   };
   await browser.storage.local.set({ [LAST_RESULT_KEY]: result });
@@ -219,8 +205,6 @@ async function runReports(state: WorkflowRunState, signal: AbortSignal, ui: Work
   await ui.showResults(result);
   return "finished";
 }
-
-const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** The step's time window: since `lastRunAt` when asked for and known, else its fixed number of days. */
 function timeWindow(
@@ -235,14 +219,14 @@ function timeWindow(
 }
 
 /**
- * Build the report request for a step, with the same account semantics as the report window: no
- * restriction when every listed account is searched (and none is hidden), else an explicit list.
- * `lastRunAt` is when the workflow's last completed run started (for "since last run" steps).
+ * Build the report request for a step, with the same account semantics as the report window (see
+ * reportAccountScope; `totalAccounts` counts hidden accounts too). `lastRunAt` is when the workflow's
+ * last completed run started (for "since last run" steps).
  */
 export function toReportRequest(
   step: WorkflowReportStep,
   listedAccounts: AccountInfo[],
-  listsEveryAccount: boolean,
+  totalAccounts: number,
   lastRunAt?: string,
   now = new Date(),
 ): ReportRequest {
@@ -259,13 +243,11 @@ export function toReportRequest(
     };
   }
   const chosen = listedAccounts.filter((a) => step.accountIds.length === 0 || step.accountIds.includes(a.id));
-  const restrict = chosen.length < listedAccounts.length || !listsEveryAccount;
   return {
     prompt: step.prompt,
     ...range,
     folderOnly: false,
     folder: null,
-    accountIds: restrict ? chosen.map((a) => a.id) : [],
-    accountNames: restrict ? chosen.map((a) => a.name) : [],
+    ...reportAccountScope(chosen, totalAccounts),
   };
 }

@@ -1,4 +1,10 @@
-import { type AccountInfo, getAllFolderPaths, isLocalFoldersAccount, listAccountInfos } from "./emailOrganising";
+import {
+  type AccountInfo,
+  isLocalFoldersAccount,
+  loadAccountsWithFallback,
+  loadFolderPathsWithFallback,
+  reportAccounts as reportAccountList,
+} from "./emailOrganising";
 import { getPluginOptions } from "./optionsParams";
 import { rememberPopupSize } from "./popupSize";
 import { getSavedPrompts, type SavedPrompt } from "./reportPrompts";
@@ -7,6 +13,7 @@ import { isRunDue, nextRunTime } from "./workflowSchedule";
 import {
   createEmptyWorkflow,
   deleteWorkflow,
+  type FolderRef,
   getWorkflowRunTimes,
   getWorkflows,
   saveWorkflow,
@@ -45,12 +52,20 @@ init().catch((e) => {
 
 async function init(): Promise<void> {
   rememberPopupSize("workflows");
-  const options = await getPluginOptions();
+  const [options, loadedAccounts, prompts, saved] = await Promise.all([
+    getPluginOptions(),
+    loadAccountsWithFallback().catch((e) => {
+      console.error("WORKFLOW-EDITOR: could not load accounts", e);
+      return [];
+    }),
+    getSavedPrompts(),
+    getWorkflows(),
+  ]);
   defaultDays = options.reportDefaultDays;
-  accounts = await loadAccounts();
-  reportAccounts = options.reportIncludeLocalFolders ? accounts : accounts.filter((a) => !isLocalFoldersAccount(a));
-  savedPrompts = await getSavedPrompts();
-  workflows = await getWorkflows();
+  accounts = loadedAccounts;
+  reportAccounts = reportAccountList(accounts, options.reportIncludeLocalFolders);
+  savedPrompts = prompts;
+  workflows = saved;
 
   getButtonElement("#new-workflow-btn").addEventListener("click", () => void onNewWorkflow());
   getButtonElement("#delete-btn").addEventListener("click", () => void onDeleteWorkflow());
@@ -69,25 +84,13 @@ async function init(): Promise<void> {
   select(workflows[0] ?? null);
 }
 
-/** Load accounts directly, falling back to the background script (mirrors the report window). */
-async function loadAccounts(): Promise<AccountInfo[]> {
-  try {
-    return await listAccountInfos();
-  } catch (e) {
-    console.warn("WORKFLOW-EDITOR: direct account lookup failed, trying background fallback:", e);
-  }
-  const response = await browser.runtime.sendMessage({ type: "get-accounts" });
-  return Array.isArray(response) ? (response as AccountInfo[]) : [];
-}
-
 /** Folder paths of an account, loaded once per account. */
 function folderPaths(accountId: string): Promise<string[]> {
   let paths = folderPathsByAccount.get(accountId);
   if (!paths) {
-    paths = getAllFolderPaths(accountId).catch(async (e) => {
-      console.warn("WORKFLOW-EDITOR: direct folder lookup failed, trying background fallback:", e);
-      const response = await browser.runtime.sendMessage({ type: "get-folder-paths", accountId });
-      return Array.isArray(response) ? (response as string[]) : [];
+    paths = loadFolderPathsWithFallback(accountId).catch((e) => {
+      console.error("WORKFLOW-EDITOR: could not load folders", e);
+      return [];
     });
     folderPathsByAccount.set(accountId, paths);
   }
@@ -320,22 +323,10 @@ function renderSchedule(): void {
       schedule.time = time.value;
       changed(false);
     });
-    const days = document.createElement("div");
-    days.className = "account-checks";
-    for (const [label, day] of WEEKDAYS) {
-      const box = document.createElement("input");
-      box.type = "checkbox";
-      box.checked = schedule.weekdays.includes(day);
-      box.addEventListener("change", () => {
-        schedule.weekdays = box.checked
-          ? [...schedule.weekdays, day].sort()
-          : schedule.weekdays.filter((d) => d !== day);
-        changed(false);
-      });
-      const wrap = document.createElement("label");
-      wrap.append(box, ` ${label}`);
-      days.appendChild(wrap);
-    }
+    const days = checkboxGroup(WEEKDAYS, schedule.weekdays, (weekdays) => {
+      schedule.weekdays = weekdays.sort();
+      changed(false);
+    });
     const hint = document.createElement("span");
     hint.className = "hint";
     hint.textContent = "(none ticked = every day)";
@@ -397,6 +388,49 @@ async function renderNextRun(): Promise<void> {
   el.textContent = `${parts.join(" · ")}.`;
 }
 
+/**
+ * Account + folder dropdowns for `folder`. `set` stores a changed folder; switching the account picks
+ * that account's default folder and re-renders via `rerender`.
+ */
+function folderPicker(
+  accountOptions: AccountInfo[],
+  folder: FolderRef,
+  set: (folder: FolderRef) => void,
+  rerender: () => void,
+): HTMLSelectElement[] {
+  return [
+    accountSelect(accountOptions, folder.accountId, async (accountId) => {
+      set({ accountId, path: await defaultFolderPath(accountId) });
+      rerender();
+      scheduleSave();
+    }),
+    folderSelect(folder.accountId, folder.path, (path) => {
+      set({ ...folder, path });
+      scheduleSave();
+    }),
+  ];
+}
+
+/** A row of labelled checkboxes over `items` ([label, value]); `onChange` gets the new selection. */
+function checkboxGroup<T>(items: [string, T][], selected: T[], onChange: (values: T[]) => void): HTMLDivElement {
+  const group = document.createElement("div");
+  group.className = "account-checks";
+  let values = [...selected];
+  for (const [text, value] of items) {
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.checked = values.includes(value);
+    box.addEventListener("change", () => {
+      values = box.checked ? [...values, value] : values.filter((v) => v !== value);
+      onChange([...values]);
+    });
+    const label = document.createElement("label");
+    label.append(box, ` ${text}`);
+    group.appendChild(label);
+  }
+  return group;
+}
+
 // ── Organise steps ─────────────────────────────────────────────────────────────
 
 function renderOrganiseSteps(): void {
@@ -407,15 +441,7 @@ function renderOrganiseSteps(): void {
       const row = document.createElement("div");
       row.className = "step";
       row.append(
-        accountSelect(accounts, step.folder.accountId, async (accountId) => {
-          step.folder = { accountId, path: await defaultFolderPath(accountId) };
-          renderOrganiseSteps();
-          scheduleSave();
-        }),
-        folderSelect(step.folder.accountId, step.folder.path, (path) => {
-          step.folder = { ...step.folder, path };
-          scheduleSave();
-        }),
+        ...folderPicker(accounts, step.folder, (folder) => (step.folder = folder), renderOrganiseSteps),
         stepButtons(steps, index, renderOrganiseSteps),
       );
       return row;
@@ -549,35 +575,13 @@ function buildScopeControls(step: WorkflowReportStep): HTMLElement[] {
   const detail = document.createElement("div");
   detail.className = "row";
   if (step.folderOnly && step.folder) {
-    const folder = step.folder;
-    detail.append(
-      accountSelect(reportAccounts, folder.accountId, async (accountId) => {
-        step.folder = { accountId, path: await defaultFolderPath(accountId) };
-        renderReportSteps();
-        scheduleSave();
-      }),
-      folderSelect(folder.accountId, folder.path, (path) => {
-        step.folder = { ...folder, path };
-        scheduleSave();
-      }),
-    );
+    detail.append(...folderPicker(reportAccounts, step.folder, (folder) => (step.folder = folder), renderReportSteps));
   } else {
-    const checks = document.createElement("div");
-    checks.className = "account-checks";
-    for (const account of reportAccounts) {
-      const label = document.createElement("label");
-      const box = document.createElement("input");
-      box.type = "checkbox";
-      box.checked = step.accountIds.includes(account.id);
-      box.addEventListener("change", () => {
-        step.accountIds = box.checked
-          ? [...step.accountIds, account.id]
-          : step.accountIds.filter((id) => id !== account.id);
-        scheduleSave();
-      });
-      label.append(box, ` ${account.name}`);
-      checks.appendChild(label);
-    }
+    const items = reportAccounts.map((account): [string, string] => [account.name, account.id]);
+    const checks = checkboxGroup(items, step.accountIds, (accountIds) => {
+      step.accountIds = accountIds;
+      scheduleSave();
+    });
     const hint = document.createElement("span");
     hint.className = "hint";
     hint.textContent = "(none ticked = all accounts)";

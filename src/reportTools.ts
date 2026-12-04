@@ -2,8 +2,8 @@ import { type QueryInfo, queryMessages } from "./emailHelpers";
 import { extractTextFromPart, resolveFolderPath } from "./emailOrganising";
 import type { LlmToolDefinition, LlmToolHandler } from "./llmConnection";
 import { cleanReportBody } from "./reportBodyCleanup";
+import { DAY_MS } from "./utils";
 
-const DAY_MS = 24 * 60 * 60 * 1000;
 /** Safety ceiling on how many headers aggregate_messages will enumerate (local paging, no bodies). */
 const MAX_AGGREGATE_SCAN = 5000;
 /** IMAP message reads can stall or fail mid-stream; bound each read with this timeout. */

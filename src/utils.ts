@@ -37,3 +37,14 @@ export function stripHtml(html: string): string {
     .replace(/\n{3,}/g, "\n\n") // collapse excess blank lines
     .trim();
 }
+
+export const HOUR_MS = 60 * 60 * 1000;
+export const DAY_MS = 24 * HOUR_MS;
+
+/** `date` as a local YYYY-MM-DD string. */
+export function localDateYmd(date = new Date()): string {
+  const yyyy = `${date.getFullYear()}`;
+  const mm = `${date.getMonth() + 1}`.padStart(2, "0");
+  const dd = `${date.getDate()}`.padStart(2, "0");
+  return `${yyyy}-${mm}-${dd}`;
+}

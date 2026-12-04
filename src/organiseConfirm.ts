@@ -97,7 +97,7 @@ function groupRank(entry: OrganisePlanEntry): number {
 
 /** Prefix naming an entry's source folder, only needed once several folders are reviewed together. */
 function sourcePrefix(sourceIndex: number): string {
-  return planSources.length > 1 ? `${sourceLabels[sourceIndex] ?? planSources[sourceIndex]?.name ?? ""} → ` : "";
+  return planSources.length > 1 ? `${sourceLabels[sourceIndex] ?? ""} → ` : "";
 }
 
 /**
@@ -161,8 +161,8 @@ function renderPreFilterSummary(entries: OrganisePlanEntry[]): void {
 
 function render(plan: OrganisePlanResponse): void {
   planFolders = plan.folders;
-  planSources = plan.sources ?? [];
-  sourceLabels = plan.sourceLabels ?? [];
+  planSources = plan.sources;
+  sourceLabels = plan.sourceLabels;
   // Every entry is applied on OK, but only the LLM's proposals are listed for review; pre-filter
   // matches are deterministic and get the summary line above the list instead.
   planEntries = plan.entries;
@@ -177,9 +177,7 @@ function render(plan: OrganisePlanResponse): void {
 
   if (subtitleEl && planSources.length > 0) {
     const from =
-      planSources.length === 1
-        ? `"${sourceLabels[0] ?? planSources[0].name}"`
-        : `${planSources.length} folders (${sourceLabels.join(", ")})`;
+      planSources.length === 1 ? `"${sourceLabels[0]}"` : `${planSources.length} folders (${sourceLabels.join(", ")})`;
     const cancelHint = plan.workflowName
       ? `Close this window to skip all moves — workflow "${plan.workflowName}" then continues with its reports.`
       : "Close this window to cancel — nothing moves until you confirm.";

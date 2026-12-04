@@ -98,7 +98,7 @@ document.addEventListener("DOMContentLoaded", restoreOptions);
 document.querySelector("#edit-workflows-link")?.addEventListener("click", (event) => {
   event.preventDefault();
   const url = new URL("workflows.html", location.href).href;
-  void createPopupWindow("workflows", url, 980, 760);
+  void createPopupWindow("workflows", url);
 });
 document.querySelector("#show_advanced_options")?.addEventListener("change", updateShowAdvancedOptions);
 document.querySelector("#url")?.addEventListener("change", updateUrl);

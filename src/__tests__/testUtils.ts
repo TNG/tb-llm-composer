@@ -272,3 +272,21 @@ export async function waitFor(
     }
   }
 }
+
+/** A minimal in-memory storage area with the browser.storage get/set/remove semantics. */
+export function memoryStorage(initial: Record<string, unknown> = {}) {
+  const data: Record<string, unknown> = { ...initial };
+  return {
+    data,
+    get: vi.fn(async (keys: string | string[]) => {
+      const list = Array.isArray(keys) ? keys : [keys];
+      return Object.fromEntries(list.filter((key) => key in data).map((key) => [key, data[key]]));
+    }),
+    set: vi.fn(async (items: Record<string, unknown>) => {
+      Object.assign(data, items);
+    }),
+    remove: vi.fn(async (keys: string | string[]) => {
+      for (const key of Array.isArray(keys) ? keys : [keys]) delete data[key];
+    }),
+  };
+}
