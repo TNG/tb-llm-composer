@@ -196,6 +196,20 @@
       .days {
         width: 70px;
       }
+      #schedule {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+      .schedule-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+      }
+      #next-run {
+        margin: 0;
+      }
     </style>
   </head>
   <body>
@@ -212,6 +226,12 @@
         <button type="button" id="delete-btn" class="btn-danger">Delete</button>
       </div>
       <p id="status"></p>
+
+      <h2>Schedule</h2>
+      <p class="hint">
+        Run this workflow automatically while Thunderbird is open. A run with moves to review waits for that review.
+      </p>
+      <div id="schedule"></div>
 
       <h2>Organise</h2>
       <p class="hint">

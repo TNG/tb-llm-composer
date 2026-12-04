@@ -1,6 +1,6 @@
 import { afterAll, beforeEach, describe, expect, type Mock, test, vi } from "vitest";
 import type { OrganisePlan } from "../emailOrganising";
-import type { Workflow, WorkflowRunResult } from "../workflows";
+import { defaultSchedule, type Workflow, type WorkflowRunResult } from "../workflows";
 
 const { planOrganiseFolderMock, resolveFolderPathMock, generateReportMock } = vi.hoisted(() => ({
   planOrganiseFolderMock: vi.fn(),
@@ -58,7 +58,18 @@ const morning: Workflow = {
     { folder: { accountId: "home", path: "/INBOX" } },
     { folder: { accountId: "home", path: "/Gone" } },
   ],
-  reports: [{ name: "Todos", prompt: "List todos", days: 1, folderOnly: false, folder: null, accountIds: ["work"] }],
+  reports: [
+    {
+      name: "Todos",
+      prompt: "List todos",
+      days: 1,
+      sinceLastRun: false,
+      folderOnly: false,
+      folder: null,
+      accountIds: ["work"],
+    },
+  ],
+  schedule: defaultSchedule(),
 };
 
 describe("workflow runs", () => {
@@ -185,7 +196,15 @@ describe("report requests from workflow steps", () => {
     { id: "work", name: "Work", type: "imap" },
     { id: "home", name: "Home", type: "imap" },
   ];
-  const step = { name: "", prompt: "p", days: 2, folderOnly: false, folder: null, accountIds: [] as string[] };
+  const step = {
+    name: "",
+    prompt: "p",
+    days: 2,
+    sinceLastRun: false,
+    folderOnly: false,
+    folder: null,
+    accountIds: [] as string[],
+  };
 
   test("no account restriction when every listed account is searched", () => {
     expect(toReportRequest(step, accounts, true)).toMatchObject({ accountIds: [], folderOnly: false });
@@ -210,5 +229,18 @@ describe("report requests from workflow steps", () => {
       accountIds: ["home"],
       accountNames: ["Home"],
     });
+  });
+
+  test("a since-last-run step covers the time since the last completed run, else its days", () => {
+    const now = new Date("2026-12-04T09:00:00Z");
+    const last = "2026-12-03T21:00:00Z";
+    expect(toReportRequest({ ...step, sinceLastRun: true }, accounts, true, last, now)).toMatchObject({
+      days: 0.5,
+      since: last,
+    });
+    const firstRun = toReportRequest({ ...step, sinceLastRun: true }, accounts, true, undefined, now);
+    expect(firstRun.days).toBe(2);
+    expect(firstRun.since).toBeUndefined();
+    expect(toReportRequest(step, accounts, true, last, now).days).toBe(2);
   });
 });

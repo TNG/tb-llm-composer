@@ -168,12 +168,20 @@ options page). Click **+ New workflow**, name it, then:
 
 - **Organise**: add one row per folder to organise (account + folder). Every folder is organised with
   the folder rules and pre-filters from the options.
-- **Reports**: add one card per report — a name, the request (or **Load saved prompt…**), the days in
-  the past, and where to search: some accounts (none ticked = all), or a single folder.
+- **Schedule** (optional): run the workflow by itself while Thunderbird is open — **When Thunderbird
+  starts** (at most once a day), **Daily at a set time** (optionally only on some weekdays), or
+  **Every few hours**. For daily and interval schedules, tick **If Thunderbird was closed at that
+  time, run shortly after it starts** to catch up on a missed run. Runs triggered at startup wait a
+  minute so the accounts can sync first. The editor shows the last and the next run.
+- **Reports**: add one card per report — a name, the request (or **Load saved prompt…**), the time
+  window, and where to search: some accounts (none ticked = all), or a single folder. The time window
+  is either the last N days or **Since the last run**: everything since the previous completed run of
+  this workflow started (the first run falls back to N days).
 
 Changes are saved automatically.
 
-**Run it** — toolbar button → **Workflows** → the workflow's name (or **Run now** in the editor):
+**Run it** — toolbar button → **Workflows** → the workflow's name (or **Run now** in the editor), or
+let its schedule start it:
 
 1. Every folder is classified first; nothing moves yet. The toolbar button shows the progress and
    its menu offers **Cancel**.

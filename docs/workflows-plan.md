@@ -87,7 +87,8 @@ load saved prompts; per-report output file name; workflow save subfolder and "ru
 
 ## Phases
 
-Status: phase 1 implemented (the review popup restricts each email's destinations to its source's
+Status: phase 1 implemented, plus schedules (startup / daily / interval with catch-up, fixed 1-minute
+startup delay instead of the sync heuristic) and "since last run" report windows (the review popup restricts each email's destinations to its source's
 account; the results window offers copy / save .md / "Refine…" into the report window).
 
 1. Organise refactor + multi-group plan/confirm popup, workflow storage, runner (organise + reports, combined review

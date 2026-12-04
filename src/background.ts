@@ -50,7 +50,14 @@ import {
   type WorkflowRunState,
   type WorkflowRunUi,
 } from "./workflowRunner";
-import { getWorkflow, isWorkflowStorageKey, type WorkflowRunResult } from "./workflows";
+import { isRunDue, nextRunTime } from "./workflowSchedule";
+import {
+  getWorkflow,
+  getWorkflowRunTimes,
+  getWorkflows,
+  isWorkflowStorageKey,
+  type WorkflowRunResult,
+} from "./workflows";
 
 import Tab = browser.tabs.Tab;
 import OnClickData = browser.menus.OnClickData;
@@ -66,6 +73,11 @@ browser.commands.onCommand.addListener((command: string, tab: Tab) => {
 
 // Keep the background page alive during long-running LLM requests
 browser.alarms.onAlarm.addListener(handleKeepAliveAlarm);
+browser.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name.startsWith(SCHEDULE_ALARM_PREFIX))
+    void onScheduleAlarm(alarm.name.slice(SCHEDULE_ALARM_PREFIX.length));
+});
+browser.runtime.onStartup.addListener(() => void syncWorkflowSchedules(true));
 
 browser.tabs.onCreated.addListener(async (tab: Tab) => {
   await storeOriginalReplyText(tab);
@@ -94,7 +106,9 @@ browser.menus.onClicked.addListener((info: OnClickData, tab?: Tab) => {
 // Keep the workflow submenu in sync with edits made in the workflow editor. While a job runs the
 // submenu is hidden; restoreActionMenu rebuilds it from storage afterwards.
 browser.storage.onChanged.addListener((changes: Record<string, unknown>, areaName: string) => {
-  if (areaName !== "sync" || runningJob || !Object.keys(changes).some(isWorkflowStorageKey)) return;
+  if (areaName !== "sync" || !Object.keys(changes).some(isWorkflowStorageKey)) return;
+  void syncWorkflowSchedules(false);
+  if (runningJob) return;
   void refreshWorkflowMenu().catch((e) => console.warn("WORKFLOW: could not refresh the menu", e));
 });
 
@@ -103,20 +117,35 @@ browser.storage.onChanged.addListener((changes: Record<string, unknown>, areaNam
 // entry that cancels it; the organise shortcut also cancels whatever job is running.
 let runningJob: AbortController | null = null;
 
+// Job UI changes run one at a time. Progress updates are fired without awaiting, so otherwise an update
+// that started before endJob could set the busy icon/title again after the idle state was restored.
+let jobUiQueue: Promise<void> = Promise.resolve();
+
+function queueJobUi(change: () => Promise<void>): Promise<void> {
+  jobUiQueue = jobUiQueue.then(change).catch((e) => console.warn("JOB: could not update the job UI", e));
+  return jobUiQueue;
+}
+
 /** Start the job UI (loading icon + progress/cancel entry) and return the job's controller. */
 async function beginJob(status: string): Promise<AbortController> {
   const controller = new AbortController();
   runningJob = controller;
-  await setJobActionState(status);
-  await showJobProgressMenu(cancelTitle(status));
+  await queueJobUi(async () => {
+    if (runningJob !== controller) return;
+    await setJobActionState(status);
+    await showJobProgressMenu(cancelTitle(status));
+  });
   return controller;
 }
 
 /** Show `status` on the action button and the cancel entry, if `controller` is still the running job. */
-async function updateJob(controller: AbortController, status: string): Promise<void> {
-  if (runningJob !== controller) return;
-  await setJobActionState(status);
-  await updateJobProgressMenu(cancelTitle(status));
+function updateJob(controller: AbortController, status: string): Promise<void> {
+  return queueJobUi(async () => {
+    // Checked when the change runs, not when it was requested: the job may have ended meanwhile.
+    if (runningJob !== controller) return;
+    await setJobActionState(status);
+    await updateJobProgressMenu(cancelTitle(status));
+  });
 }
 
 function cancelTitle(status: string): string {
@@ -128,8 +157,12 @@ async function endJob(controller: AbortController): Promise<void> {
   // Guard on controller identity so a superseding job or a duplicate call is a no-op.
   if (runningJob !== controller) return;
   runningJob = null;
-  await setJobActionState(null);
-  await restoreActionMenu();
+  await queueJobUi(async () => {
+    // A new job may have started (and drawn its UI) before this change ran.
+    if (runningJob) return;
+    await setJobActionState(null);
+    await restoreActionMenu();
+  });
 }
 
 function cancelRunningJob(): void {
@@ -219,12 +252,16 @@ function workflowRunUi(controller: AbortController, workflowName: string): Workf
       await endJob(controller);
       await openConfirmWindow(plan, sourceLabels, { runId: run.runId, workflowName: run.workflowName });
     },
-    showResults: (result: WorkflowRunResult) => openWorkflowResults(result),
+    showResults: async (result: WorkflowRunResult) => {
+      // The run is over once its results are stored; do not leave the job UI waiting on the window.
+      await endJob(controller);
+      await openWorkflowResults(result);
+    },
   };
 }
 
 /** Run a saved workflow from its start. */
-async function runWorkflow(workflowId: string): Promise<void> {
+async function runWorkflow(workflowId: string, scheduled = false): Promise<void> {
   if (runningJob) {
     await timedNotification("Workflow", "Another run is in progress — cancel it first.", 5000);
     return;
@@ -234,6 +271,7 @@ async function runWorkflow(workflowId: string): Promise<void> {
     await timedNotification("Workflow", "This workflow no longer exists.", 5000);
     return;
   }
+  if (scheduled) await timedNotification("Workflow", `Scheduled run of "${workflow.name}" started.`, 5000);
   const controller = await beginJob(`${workflow.name}: starting…`);
   await runWorkflowJob(controller, workflow.name, () =>
     startWorkflowRun(workflow, controller.signal, workflowRunUi(controller, workflow.name)),
@@ -275,6 +313,82 @@ function extensionPageUrl(page: string, params?: URLSearchParams): string {
   const url = new URL(page, browser.runtime.getURL(optionsPage));
   if (params) url.search = params.toString();
   return url.href;
+}
+
+// ── Workflow schedules ─────────────────────────────────────────────────────────
+// One alarm per scheduled workflow, set to its next run. Alarms do not survive a Thunderbird restart, so
+// they are re-derived from the stored schedules and run times whenever the background loads. Missed runs
+// (and "startup" workflows) are caught up only on runtime.onStartup, after a delay that lets accounts sync.
+
+const SCHEDULE_ALARM_PREFIX = "workflow-schedule:";
+const STARTUP_DELAY_MINUTES = 1;
+const BUSY_RETRY_MINUTES = 5;
+
+// Syncs run one at a time: the load-time and onStartup syncs would otherwise race on the same alarms.
+let scheduleSync: Promise<void> = Promise.resolve();
+void syncWorkflowSchedules(false);
+
+/** Bring the schedule alarms in line with the saved workflows; `atStartup` also queues due runs. */
+function syncWorkflowSchedules(atStartup: boolean): Promise<void> {
+  scheduleSync = scheduleSync.then(() => doSyncWorkflowSchedules(atStartup));
+  return scheduleSync;
+}
+
+async function doSyncWorkflowSchedules(atStartup: boolean): Promise<void> {
+  try {
+    const now = new Date();
+    const wanted = new Set<string>();
+    for (const workflow of await getWorkflows()) {
+      const { schedule } = workflow;
+      if (schedule.kind === "off") continue;
+      const name = SCHEDULE_ALARM_PREFIX + workflow.id;
+      wanted.add(name);
+      const times = await getWorkflowRunTimes(workflow.id);
+      const due = isRunDue(schedule, times, now);
+      if (atStartup && due && (schedule.kind === "startup" || schedule.catchUp)) {
+        browser.alarms.create(name, { delayInMinutes: STARTUP_DELAY_MINUTES });
+        continue;
+      }
+      // A due workflow with an alarm already queued is a pending catch-up or busy retry: keep it.
+      if (due && (await browser.alarms.get(name))) continue;
+      const next = nextRunTime(schedule, times, now);
+      if (!next) {
+        await browser.alarms.clear(name);
+        continue;
+      }
+      const existing = await browser.alarms.get(name);
+      if (!existing || Math.abs(existing.scheduledTime - next.getTime()) > 1000) {
+        browser.alarms.create(name, { when: next.getTime() });
+      }
+    }
+    for (const alarm of await browser.alarms.getAll()) {
+      if (alarm.name.startsWith(SCHEDULE_ALARM_PREFIX) && !wanted.has(alarm.name))
+        await browser.alarms.clear(alarm.name);
+    }
+  } catch (e) {
+    console.error("WORKFLOW: could not update the schedules", e);
+  }
+}
+
+/** A schedule alarm fired: run the workflow if it is (still) due, and queue its next run. */
+async function onScheduleAlarm(workflowId: string): Promise<void> {
+  const workflow = await getWorkflow(workflowId);
+  if (!workflow || workflow.schedule.kind === "off") return;
+  const name = SCHEDULE_ALARM_PREFIX + workflowId;
+  const now = new Date();
+  const times = await getWorkflowRunTimes(workflowId);
+  if (!isRunDue(workflow.schedule, times, now)) {
+    await syncWorkflowSchedules(false);
+    return;
+  }
+  if (runningJob) {
+    console.log(`WORKFLOW: "${workflow.name}" is due but another job runs; retrying later`);
+    browser.alarms.create(name, { delayInMinutes: BUSY_RETRY_MINUTES });
+    return;
+  }
+  const next = nextRunTime(workflow.schedule, { ...times, lastStartedAt: now.toISOString() }, now);
+  if (next) browser.alarms.create(name, { when: next.getTime() });
+  await runWorkflow(workflowId, true);
 }
 
 async function openWorkflowEditor(): Promise<void> {

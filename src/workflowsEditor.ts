@@ -3,13 +3,16 @@ import { getPluginOptions } from "./optionsParams";
 import { rememberPopupSize } from "./popupSize";
 import { getSavedPrompts, type SavedPrompt } from "./reportPrompts";
 import { getButtonElement, getInputElement } from "./utils";
+import { isRunDue, nextRunTime } from "./workflowSchedule";
 import {
   createEmptyWorkflow,
   deleteWorkflow,
+  getWorkflowRunTimes,
   getWorkflows,
   saveWorkflow,
   type Workflow,
   type WorkflowReportStep,
+  type WorkflowScheduleKind,
 } from "./workflows";
 
 // Edits are saved automatically shortly after the last change (storage.sync limits write frequency).
@@ -31,6 +34,7 @@ const emptyEl = document.querySelector<HTMLElement>("#empty");
 const statusEl = document.querySelector<HTMLParagraphElement>("#status");
 const organiseStepsEl = document.querySelector<HTMLDivElement>("#organise-steps");
 const reportStepsEl = document.querySelector<HTMLDivElement>("#report-steps");
+const scheduleEl = document.querySelector<HTMLDivElement>("#schedule");
 const nameInput = getInputElement("#workflow-name");
 const runBtn = getButtonElement("#run-btn");
 
@@ -132,6 +136,7 @@ function select(workflow: Workflow | null): void {
   if (!workflow) return;
   nameInput.value = workflow.name;
   setStatus("");
+  renderSchedule();
   renderOrganiseSteps();
   renderReportSteps();
 }
@@ -263,6 +268,135 @@ function folderSelect(accountId: string, value: string, onChange: (path: string)
   return select;
 }
 
+// ── Schedule ───────────────────────────────────────────────────────────────────
+
+// Monday first; values are Date.getDay() numbers.
+const WEEKDAYS: [string, number][] = [
+  ["Mon", 1],
+  ["Tue", 2],
+  ["Wed", 3],
+  ["Thu", 4],
+  ["Fri", 5],
+  ["Sat", 6],
+  ["Sun", 0],
+];
+
+function renderSchedule(): void {
+  if (!scheduleEl || !selected) return;
+  const schedule = selected.schedule;
+  const changed = (rerender: boolean) => {
+    // Times before an edit never count as missed, so changing the schedule cannot trigger a catch-up.
+    schedule.changedAt = new Date().toISOString();
+    if (rerender) renderSchedule();
+    else void renderNextRun();
+    scheduleSave();
+  };
+
+  const kind = document.createElement("select");
+  kind.setAttribute("aria-label", "Run automatically");
+  kind.append(
+    new Option("Never (manual only)", "off"),
+    new Option("When Thunderbird starts (once a day)", "startup"),
+    new Option("Daily at a set time", "daily"),
+    new Option("Every few hours", "interval"),
+  );
+  kind.value = schedule.kind;
+  kind.addEventListener("change", () => {
+    schedule.kind = kind.value as WorkflowScheduleKind;
+    changed(true);
+  });
+
+  const row = document.createElement("div");
+  row.className = "schedule-row";
+  row.append(kind);
+
+  if (schedule.kind === "daily") {
+    const time = document.createElement("input");
+    time.type = "time";
+    time.setAttribute("aria-label", "Time of day");
+    time.value = schedule.time;
+    time.addEventListener("change", () => {
+      if (!time.value) return;
+      schedule.time = time.value;
+      changed(false);
+    });
+    const days = document.createElement("div");
+    days.className = "account-checks";
+    for (const [label, day] of WEEKDAYS) {
+      const box = document.createElement("input");
+      box.type = "checkbox";
+      box.checked = schedule.weekdays.includes(day);
+      box.addEventListener("change", () => {
+        schedule.weekdays = box.checked
+          ? [...schedule.weekdays, day].sort()
+          : schedule.weekdays.filter((d) => d !== day);
+        changed(false);
+      });
+      const wrap = document.createElement("label");
+      wrap.append(box, ` ${label}`);
+      days.appendChild(wrap);
+    }
+    const hint = document.createElement("span");
+    hint.className = "hint";
+    hint.textContent = "(none ticked = every day)";
+    row.append("at", time, days, hint);
+  } else if (schedule.kind === "interval") {
+    const hours = document.createElement("input");
+    hours.type = "number";
+    hours.min = "1";
+    hours.className = "days";
+    hours.setAttribute("aria-label", "Hours between runs");
+    hours.value = `${schedule.intervalHours}`;
+    hours.addEventListener("change", () => {
+      schedule.intervalHours = hours.valueAsNumber >= 1 ? Math.round(hours.valueAsNumber) : 1;
+      hours.value = `${schedule.intervalHours}`;
+      changed(false);
+    });
+    row.append("every", hours, "hours");
+  }
+
+  const parts: HTMLElement[] = [row];
+  if (schedule.kind === "daily" || schedule.kind === "interval") {
+    const label = document.createElement("label");
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.checked = schedule.catchUp;
+    box.addEventListener("change", () => {
+      schedule.catchUp = box.checked;
+      changed(false);
+    });
+    label.append(box, " If Thunderbird was closed at that time, run shortly after it starts");
+    parts.push(label);
+  }
+  const next = document.createElement("p");
+  next.id = "next-run";
+  next.className = "hint";
+  parts.push(next);
+  scheduleEl.replaceChildren(...parts);
+  void renderNextRun();
+}
+
+/** "Last run … · next run …" under the schedule controls. */
+async function renderNextRun(): Promise<void> {
+  const workflow = selected;
+  if (!workflow) return;
+  const times = await getWorkflowRunTimes(workflow.id);
+  const el = document.querySelector<HTMLParagraphElement>("#next-run");
+  if (!el || workflow !== selected) return;
+  const format = (date: Date) => date.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  const parts = [times.lastStartedAt ? `Last run: ${format(new Date(times.lastStartedAt))}` : "Not run yet"];
+  const now = new Date();
+  if (workflow.schedule.kind === "startup") {
+    parts.push(
+      `next run: ${isRunDue(workflow.schedule, times, now) ? "at the next start" : "at the first start tomorrow"}`,
+    );
+  } else {
+    const next = nextRunTime(workflow.schedule, times, now);
+    if (next) parts.push(`next run: ${format(next)}`);
+  }
+  el.textContent = `${parts.join(" · ")}.`;
+}
+
 // ── Organise steps ─────────────────────────────────────────────────────────────
 
 function renderOrganiseSteps(): void {
@@ -364,10 +498,26 @@ function buildReportStep(steps: WorkflowReportStep[], step: WorkflowReportStep, 
     promptRow.appendChild(load);
   }
 
+  card.append(header, promptRow, ...labelled("Time window", buildTimeWindow(step)), ...buildScopeControls(step));
+  return card;
+}
+
+/** "Last N days", or "since the last run" with N days as the first run's window. */
+function buildTimeWindow(step: WorkflowReportStep): HTMLDivElement {
+  const mode = document.createElement("select");
+  mode.append(new Option("Last days", "days"), new Option("Since the last run", "since"));
+  mode.value = step.sinceLastRun ? "since" : "days";
+  mode.addEventListener("change", () => {
+    step.sinceLastRun = mode.value === "since";
+    renderReportSteps();
+    scheduleSave();
+  });
+
   const days = document.createElement("input");
   days.type = "number";
   days.min = "1";
   days.className = "days";
+  days.setAttribute("aria-label", "Days in the past");
   days.value = `${step.days}`;
   days.addEventListener("change", () => {
     step.days = days.valueAsNumber > 0 ? Math.round(days.valueAsNumber) : 1;
@@ -375,8 +525,10 @@ function buildReportStep(steps: WorkflowReportStep[], step: WorkflowReportStep, 
     scheduleSave();
   });
 
-  card.append(header, promptRow, ...labelled("Days in the past", days), ...buildScopeControls(step));
-  return card;
+  const row = document.createElement("div");
+  row.className = "row";
+  row.append(mode, ...(step.sinceLastRun ? ["(first run:", days, "days)"] : [days, "days"]));
+  return row;
 }
 
 /** "Search in": a single folder, or a set of accounts (all folders); none ticked = every account. */
@@ -436,7 +588,15 @@ function buildScopeControls(step: WorkflowReportStep): HTMLElement[] {
 
 function onAddReportStep(): void {
   if (!selected) return;
-  selected.reports.push({ name: "", prompt: "", days: defaultDays, folderOnly: false, folder: null, accountIds: [] });
+  selected.reports.push({
+    name: "",
+    prompt: "",
+    days: defaultDays,
+    sinceLastRun: false,
+    folderOnly: false,
+    folder: null,
+    accountIds: [],
+  });
   renderReportSteps();
   scheduleSave();
 }

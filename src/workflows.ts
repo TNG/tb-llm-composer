@@ -23,12 +23,32 @@ export interface WorkflowOrganiseStep {
 export interface WorkflowReportStep {
   name: string;
   prompt: string;
+  /** Time window in days; with `sinceLastRun`, only used when the workflow has not completed a run yet. */
   days: number;
+  /** Cover the time since the workflow's last completed run instead of a fixed number of days. */
+  sinceLastRun: boolean;
   folderOnly: boolean;
   /** The single folder searched when `folderOnly`. */
   folder: FolderRef | null;
   /** Accounts searched when not folder-only; empty = every listed account. */
   accountIds: string[];
+}
+
+export type WorkflowScheduleKind = "off" | "startup" | "daily" | "interval";
+
+/** When a workflow runs by itself (see workflowSchedule.ts). */
+export interface WorkflowSchedule {
+  kind: WorkflowScheduleKind;
+  /** "HH:MM" local time (daily). */
+  time: string;
+  /** Days of the week, 0 = Sunday (daily); empty = every day. */
+  weekdays: number[];
+  /** Hours between runs (interval). */
+  intervalHours: number;
+  /** Run at Thunderbird start when a scheduled time passed while it was closed (daily / interval). */
+  catchUp: boolean;
+  /** When the schedule was last edited (ISO); times before it never count as missed. */
+  changedAt: string;
 }
 
 export interface Workflow {
@@ -38,6 +58,18 @@ export interface Workflow {
   organise: WorkflowOrganiseStep[];
   /** Run after the organise steps, in order. */
   reports: WorkflowReportStep[];
+  schedule: WorkflowSchedule;
+}
+
+export function defaultSchedule(): WorkflowSchedule {
+  return {
+    kind: "off",
+    time: "08:00",
+    weekdays: [],
+    intervalHours: 4,
+    catchUp: true,
+    changedAt: new Date().toISOString(),
+  };
 }
 
 // ── Run results (written by workflowRunner, read by the results and report windows) ──
@@ -75,6 +107,24 @@ export interface WorkflowRunResult {
 }
 
 export const LAST_RESULT_KEY = "workflowLastResult";
+
+/** When a workflow last started (any trigger) and when its last completed run started (ISO strings). */
+export interface WorkflowRunTimes {
+  lastStartedAt?: string;
+  lastCompletedStartedAt?: string;
+}
+
+const runTimesKey = (workflowId: string) => `workflowRunTimes:${workflowId}`;
+
+export async function getWorkflowRunTimes(workflowId: string): Promise<WorkflowRunTimes> {
+  const stored = await browser.storage.local.get(runTimesKey(workflowId));
+  return (stored?.[runTimesKey(workflowId)] as WorkflowRunTimes | undefined) ?? {};
+}
+
+export async function updateWorkflowRunTimes(workflowId: string, update: WorkflowRunTimes): Promise<void> {
+  const current = await getWorkflowRunTimes(workflowId);
+  await browser.storage.local.set({ [runTimesKey(workflowId)]: { ...current, ...update } });
+}
 
 /** The most recent finished run, for the results window (kept across restarts). */
 export async function getLastWorkflowResult(): Promise<WorkflowRunResult | undefined> {
@@ -121,10 +171,11 @@ export async function deleteWorkflow(id: string): Promise<void> {
   const ids = await getWorkflowIds();
   await browser.storage.sync.set({ [INDEX_KEY]: ids.filter((existing) => existing !== id) });
   await browser.storage.sync.remove(workflowKey(id));
+  await browser.storage.local.remove(runTimesKey(id));
 }
 
 export function createEmptyWorkflow(name: string): Workflow {
-  return { id: crypto.randomUUID(), name, organise: [], reports: [] };
+  return { id: crypto.randomUUID(), name, organise: [], reports: [], schedule: defaultSchedule() };
 }
 
 /** Defensive read of stored data, so a partial or older shape never breaks the menu or the runner. */
@@ -143,6 +194,7 @@ function normaliseWorkflow(value: unknown): Workflow | null {
             name: typeof step.name === "string" ? step.name : "",
             prompt: step.prompt,
             days: Number.isFinite(step.days) && step.days > 0 ? step.days : 1,
+            sinceLastRun: step.sinceLastRun === true,
             folderOnly: step.folderOnly === true && isFolderRef(step.folder),
             folder: isFolderRef(step.folder) ? step.folder : null,
             accountIds: Array.isArray(step.accountIds)
@@ -150,6 +202,31 @@ function normaliseWorkflow(value: unknown): Workflow | null {
               : [],
           }))
       : [],
+    schedule: normaliseSchedule(raw.schedule),
+  };
+}
+
+const SCHEDULE_KINDS: WorkflowScheduleKind[] = ["off", "startup", "daily", "interval"];
+
+function normaliseSchedule(value: unknown): WorkflowSchedule {
+  const fallback = defaultSchedule();
+  if (!value || typeof value !== "object") return { ...fallback, changedAt: new Date(0).toISOString() };
+  const raw = value as Partial<WorkflowSchedule>;
+  return {
+    kind: SCHEDULE_KINDS.includes(raw.kind as WorkflowScheduleKind) ? (raw.kind as WorkflowScheduleKind) : "off",
+    time: typeof raw.time === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(raw.time) ? raw.time : fallback.time,
+    weekdays: Array.isArray(raw.weekdays)
+      ? [...new Set(raw.weekdays.filter((d): d is number => Number.isInteger(d) && d >= 0 && d <= 6))].sort()
+      : [],
+    intervalHours:
+      Number.isFinite(raw.intervalHours) && (raw.intervalHours as number) > 0
+        ? (raw.intervalHours as number)
+        : fallback.intervalHours,
+    catchUp: raw.catchUp !== false,
+    changedAt:
+      typeof raw.changedAt === "string" && !Number.isNaN(Date.parse(raw.changedAt))
+        ? raw.changedAt
+        : fallback.changedAt,
   };
 }
 

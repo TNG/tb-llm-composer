@@ -16,6 +16,8 @@ declare namespace browser {
       alarmInfo: { when?: number; delayInMinutes?: number; periodInMinutes?: number },
     ): void;
     function clear(name: string): Promise<boolean>;
+    function get(name: string): Promise<Alarm | undefined>;
+    function getAll(): Promise<Alarm[]>;
     const onAlarm: {
       addListener(callback: (alarm: Alarm) => void): void;
       removeListener(callback: (alarm: Alarm) => void): void;
