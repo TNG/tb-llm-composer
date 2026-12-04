@@ -127,8 +127,12 @@ function addHeaderButton(card: HTMLElement, label: string, onClick: () => void):
 }
 
 async function copyReport(text: string): Promise<void> {
-  await copyReportText(text);
-  setStatus("Report copied to clipboard.");
+  try {
+    await copyReportText(text);
+    setStatus("Report copied to clipboard.");
+  } catch (e) {
+    setStatus(`Could not copy the report: ${(e as Error).message}`);
+  }
 }
 
 function saveReport(title: string, text: string): void {

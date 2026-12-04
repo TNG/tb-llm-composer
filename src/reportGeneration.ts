@@ -51,7 +51,10 @@ function buildScopePreamble(request: ReportRequest): string {
   const scopeText =
     request.folderOnly && request.folder ? `only the folder "${request.folder.path}"` : `all folders${accountsText}`;
   const runDate = new Date();
-  const fromDate = new Date(runDate.getTime() - request.days * DAY_MS);
+  // Matches the tools' default window, which never starts after `since`.
+  const since = request.since ? Date.parse(request.since) : Number.NaN;
+  const fromMs = runDate.getTime() - request.days * DAY_MS;
+  const fromDate = new Date(Number.isNaN(since) ? fromMs : Math.min(fromMs, since));
   return [
     `Search scope: ${scopeText}.`,
     request.since
@@ -118,6 +121,7 @@ function requestScopeFields(request: ReportRequest) {
     folder: request.folder,
     accountIds: request.accountIds ?? [],
     defaultDays: request.days,
+    since: request.since,
   };
 }
 
@@ -134,6 +138,7 @@ function scopeFromRequest(request: ReportRequest, options: Options): ReportScope
 function scopeChanged(scope: ReportScope, request: ReportRequest): boolean {
   return (
     scope.defaultDays !== request.days ||
+    scope.since !== request.since ||
     scope.folderOnly !== request.folderOnly ||
     scope.folder?.accountId !== request.folder?.accountId ||
     scope.folder?.path !== request.folder?.path ||

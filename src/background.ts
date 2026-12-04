@@ -224,15 +224,15 @@ async function setJobActionState(status: string | null) {
 
 /** Start organising the active folder, or cancel the running job if one exists. */
 async function toggleOrganiseFolder(): Promise<void> {
+  const options = await getPluginOptions();
+  const confirmBeforeMoving = options.confirmMovesBeforeApplying ?? true;
+
+  // Checked right before claiming the slot (no await in between), so two triggers cannot both start.
   if (runningJob) {
     console.log("ORGANISE: Aborting the running job");
     cancelRunningJob();
     return;
   }
-
-  const options = await getPluginOptions();
-  const confirmBeforeMoving = options.confirmMovesBeforeApplying ?? true;
-
   const abortController = await beginJob("Organising… 0%");
   const onProgress = (percent: number) => updateJob(abortController, `Organising… ${percent}%`);
 
@@ -291,25 +291,33 @@ function workflowRunUi(controller: AbortController, workflowName: string): Workf
 
 /** Run a saved workflow from its start. */
 async function runWorkflow(workflowId: string): Promise<void> {
-  if (runningJob) {
-    await timedNotification("Workflow", "Another run is in progress — cancel it first.", 5000);
-    return;
-  }
   const workflow = await getWorkflow(workflowId);
   if (!workflow) {
     await timedNotification("Workflow", "This workflow no longer exists.", 5000);
     return;
   }
-  await startWorkflow(workflow);
+  const run = startWorkflow(workflow);
+  if (!run) {
+    await timedNotification("Workflow", "Another run is in progress — cancel it first.", 5000);
+    return;
+  }
+  await run;
 }
 
-/** Start `workflow` in the (free) job slot. */
-async function startWorkflow(workflow: Workflow, scheduled = false): Promise<void> {
-  if (scheduled) await timedNotification("Workflow", `Scheduled run of "${workflow.name}" started.`, 5000);
-  const controller = await beginJob(`${workflow.name}: starting…`);
-  await runWorkflowJob(controller, workflow.name, () =>
-    startWorkflowRun(workflow, controller.signal, workflowRunUi(controller, workflow.name)),
-  );
+/**
+ * Claim the job slot for `workflow` and run it. Returns null, starting nothing, when another job runs.
+ * Not async: the check and the claim (beginJob sets runningJob synchronously) happen with no await between.
+ */
+function startWorkflow(workflow: Workflow, scheduled = false): Promise<void> | null {
+  if (runningJob) return null;
+  const claimed = beginJob(`${workflow.name}: starting…`);
+  return (async () => {
+    const controller = await claimed;
+    if (scheduled) await timedNotification("Workflow", `Scheduled run of "${workflow.name}" started.`, 5000);
+    await runWorkflowJob(controller, workflow.name, () =>
+      startWorkflowRun(workflow, controller.signal, workflowRunUi(controller, workflow.name)),
+    );
+  })();
 }
 
 /** Continue a workflow after its review: `results` of the applied moves, or null when skipped. */
@@ -406,14 +414,15 @@ async function onScheduleAlarm(workflowId: string): Promise<void> {
     await syncWorkflowSchedules(false);
     return;
   }
-  if (runningJob) {
+  const run = startWorkflow(workflow, true);
+  if (!run) {
     console.log(`WORKFLOW: "${workflow.name}" is due but another job runs; retrying later`);
     browser.alarms.create(name, { delayInMinutes: BUSY_RETRY_MINUTES });
     return;
   }
   const next = nextRunTime(workflow.schedule, { ...times, lastStartedAt: now.toISOString() }, now);
   if (next) browser.alarms.create(name, { when: next.getTime() });
-  await startWorkflow(workflow, true);
+  await run;
 }
 
 async function openWorkflowEditor(): Promise<void> {

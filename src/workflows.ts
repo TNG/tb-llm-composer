@@ -159,19 +159,37 @@ export async function getWorkflow(id: string): Promise<Workflow | null> {
   return normaliseWorkflow(stored?.[workflowKey(id)]);
 }
 
-/** Create or update a workflow; new workflows are appended to the order. */
-export async function saveWorkflow(workflow: Workflow): Promise<void> {
-  const ids = await getWorkflowIds();
-  const update: Record<string, unknown> = { [workflowKey(workflow.id)]: workflow };
-  if (!ids.includes(workflow.id)) update[INDEX_KEY] = [...ids, workflow.id];
-  await browser.storage.sync.set(update);
+// Index read-modify-writes run one at a time, so concurrent saves/deletes cannot drop each other's change.
+let indexQueue: Promise<unknown> = Promise.resolve();
+
+function queueIndexChange<T>(change: () => Promise<T>): Promise<T> {
+  const result = indexQueue.then(change);
+  indexQueue = result.catch(() => {});
+  return result;
 }
 
-export async function deleteWorkflow(id: string): Promise<void> {
-  const ids = await getWorkflowIds();
-  await browser.storage.sync.set({ [INDEX_KEY]: ids.filter((existing) => existing !== id) });
-  await browser.storage.sync.remove(workflowKey(id));
-  await browser.storage.local.remove(runTimesKey(id));
+/**
+ * Create or update a workflow; new workflows are appended to the order. When `knownIds` (an index the
+ * caller already loaded) contains the workflow, only its own key is written — immediately, without
+ * reading the index first (e.g. while the page is being hidden).
+ */
+export function saveWorkflow(workflow: Workflow, knownIds?: string[]): Promise<void> {
+  if (knownIds?.includes(workflow.id)) return browser.storage.sync.set({ [workflowKey(workflow.id)]: workflow });
+  return queueIndexChange(async () => {
+    const ids = await getWorkflowIds();
+    const update: Record<string, unknown> = { [workflowKey(workflow.id)]: workflow };
+    if (!ids.includes(workflow.id)) update[INDEX_KEY] = [...ids, workflow.id];
+    await browser.storage.sync.set(update);
+  });
+}
+
+export function deleteWorkflow(id: string): Promise<void> {
+  return queueIndexChange(async () => {
+    const ids = await getWorkflowIds();
+    await browser.storage.sync.set({ [INDEX_KEY]: ids.filter((existing) => existing !== id) });
+    await browser.storage.sync.remove(workflowKey(id));
+    await browser.storage.local.remove(runTimesKey(id));
+  });
 }
 
 export function createEmptyWorkflow(name: string): Workflow {
@@ -209,8 +227,9 @@ function normaliseWorkflow(value: unknown): Workflow | null {
 const SCHEDULE_KINDS: WorkflowScheduleKind[] = ["off", "startup", "daily", "interval"];
 
 function normaliseSchedule(value: unknown): WorkflowSchedule {
-  const fallback = defaultSchedule();
-  if (!value || typeof value !== "object") return { ...fallback, changedAt: new Date(0).toISOString() };
+  // A missing or invalid edit time falls back to the epoch (a stable "never edited"), not to now.
+  const fallback = { ...defaultSchedule(), changedAt: new Date(0).toISOString() };
+  if (!value || typeof value !== "object") return fallback;
   const raw = value as Partial<WorkflowSchedule>;
   return {
     kind: SCHEDULE_KINDS.includes(raw.kind as WorkflowScheduleKind) ? (raw.kind as WorkflowScheduleKind) : "off",

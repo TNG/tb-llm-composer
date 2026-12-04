@@ -115,17 +115,25 @@ function scheduleSave(): void {
   saveTimer = setTimeout(() => void flushSave(), SAVE_DELAY_MS);
 }
 
-async function flushSave(): Promise<void> {
-  if (saveTimer === undefined) return;
+/** Save pending edits now; resolves to false when saving failed (the error is shown as the status). */
+async function flushSave(): Promise<boolean> {
+  if (saveTimer === undefined) return true;
   clearTimeout(saveTimer);
   saveTimer = undefined;
-  if (!selected) return;
+  if (!selected) return true;
   try {
-    await saveWorkflow(selected);
+    // The write is issued synchronously (no index read first: the editor's list is the index), so it
+    // still goes out when called from pagehide.
+    await saveWorkflow(
+      selected,
+      workflows.map((workflow) => workflow.id),
+    );
     setStatus("Saved.");
+    return true;
   } catch (e) {
     console.error("WORKFLOW-EDITOR: save failed", e);
     setStatus(`Could not save: ${(e as Error).message}`);
+    return false;
   }
 }
 
@@ -181,7 +189,7 @@ async function onDeleteWorkflow(): Promise<void> {
 
 async function onRun(): Promise<void> {
   if (!selected) return;
-  await flushSave();
+  if (!(await flushSave())) return;
   if (selected.organise.length === 0 && selected.reports.length === 0) {
     setStatus("Add a folder or a report first.");
     return;
