@@ -167,7 +167,11 @@ async function init(): Promise<void> {
     }
   });
 
-  setStatus(preloaded ? "Workflow report loaded. Type a follow-up and click Create to refine it." : "Ready.");
+  if (noAccountSelected()) {
+    setStatus("The accounts this report searched are no longer available. Choose which accounts to search.");
+  } else {
+    setStatus(preloaded ? "Workflow report loaded. Type a follow-up and click Create to refine it." : "Ready.");
+  }
 }
 
 /**
@@ -183,8 +187,11 @@ async function preloadWorkflowReport(): Promise<boolean> {
 
   const { request } = entry;
   daysInput.value = `${request.days}`;
+  const restricted = (request.accountIds?.length ?? 0) > 0;
   const requested = request.accountIds?.filter((id) => accounts.some((a) => a.id === id)) ?? [];
-  selectedAccountIds = new Set(requested.length > 0 ? requested : accounts.map((a) => a.id));
+  // Only an unrestricted report falls back to every account. A restricted one whose accounts are all gone
+  // starts with none selected, so Create asks for a replacement instead of silently searching everything.
+  selectedAccountIds = new Set(requested.length > 0 || restricted ? requested : accounts.map((a) => a.id));
   folderOnlyPreferred = request.folderOnly && request.folder !== null;
   if (request.folder) {
     selectedFolder = { ...request.folder, name: request.folder.path };
@@ -291,6 +298,11 @@ function singleSelectedAccount(): string | null {
   return selectedAccountIds.size === 1 ? [...selectedAccountIds][0] : null;
 }
 
+/** True when accounts are listed but none is selected (a preloaded report's accounts are all gone). */
+function noAccountSelected(): boolean {
+  return accounts.length > 0 && !accounts.some((a) => selectedAccountIds.has(a.id));
+}
+
 /**
  * Keep the folder toggle and picker consistent with the account selection: a single folder belongs to
  * one account, so several selected accounts force (and lock) an all-folders search.
@@ -320,12 +332,13 @@ function updateScopeControls(): void {
 function renderAccountSummary(): void {
   const chosen = accounts.filter((a) => selectedAccountIds.has(a.id));
   let label = "All accounts";
-  if (chosen.length === 1) label = chosen[0].name;
+  if (noAccountSelected()) label = "Choose accounts";
+  else if (chosen.length === 1) label = chosen[0].name;
   else if (chosen.length > 1 && chosen.length < accounts.length) label = `${chosen[0].name} + ${chosen.length - 1}`;
   if (selectedAccountsNameEl) selectedAccountsNameEl.textContent = label;
-  // With a single account there is nothing to choose.
+  // With a single (selected) account there is nothing to choose.
   if (accountSelectBtn) {
-    accountSelectBtn.disabled = accounts.length <= 1;
+    accountSelectBtn.disabled = accounts.length === 0 || (accounts.length === 1 && chosen.length === 1);
     accountSelectBtn.title = chosen.map((a) => a.name).join(", ") || "Choose which accounts to search";
   }
 }
@@ -539,6 +552,11 @@ async function onCreate(): Promise<void> {
     return;
   }
 
+  if (noAccountSelected()) {
+    setStatus("The accounts this report searched are no longer available. Choose which accounts to search.");
+    return;
+  }
+
   const days = daysInput.valueAsNumber > 0 ? daysInput.valueAsNumber : 30;
   const folderOnly = folderOnlyInput.checked;
   if (folderOnly && !selectedFolder) {
@@ -671,6 +689,10 @@ async function onCopy(): Promise<void> {
     setStatus("Nothing to copy yet.");
     return;
   }
-  await copyReportText(currentReportText);
-  setStatus("Report copied to clipboard.");
+  try {
+    await copyReportText(currentReportText);
+    setStatus("Report copied to clipboard.");
+  } catch (e) {
+    setStatus(`Could not copy the report: ${(e as Error).message}`);
+  }
 }

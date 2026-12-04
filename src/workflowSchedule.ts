@@ -19,6 +19,16 @@ function anchor(schedule: WorkflowSchedule, times: WorkflowRunTimes): number {
   return Math.max(started || 0, changed);
 }
 
+/**
+ * True when the daily `slot` no longer counts: the schedule was edited after it, or the workflow started
+ * after it or just before it — an early-firing alarm — so rearming for that slot cannot run it twice.
+ */
+function slotServed(slot: Date, schedule: WorkflowSchedule, times: WorkflowRunTimes): boolean {
+  const started = times.lastStartedAt ? Date.parse(times.lastStartedAt) : Number.NaN;
+  const changed = Date.parse(schedule.changedAt) || 0;
+  return slot.getTime() <= changed || (!Number.isNaN(started) && slot.getTime() <= started + EARLY_TOLERANCE_MS);
+}
+
 function dailySlot(schedule: WorkflowSchedule, day: Date): Date | null {
   if (schedule.weekdays.length > 0 && !schedule.weekdays.includes(day.getDay())) return null;
   const [hours, minutes] = schedule.time.split(":").map(Number);
@@ -60,7 +70,7 @@ export function isRunDue(schedule: WorkflowSchedule, times: WorkflowRunTimes, no
     case "daily": {
       // The latest slot at or before now (alarms may fire a little early).
       const slot = findDailySlot(schedule, now, -1, (s) => s.getTime() <= now.getTime() + EARLY_TOLERANCE_MS);
-      return slot !== null && slot.getTime() > anchor(schedule, times);
+      return slot !== null && !slotServed(slot, schedule, times);
     }
     case "interval":
       return now.getTime() + EARLY_TOLERANCE_MS >= anchor(schedule, times) + schedule.intervalHours * HOUR_MS;
@@ -74,7 +84,12 @@ export function nextRunTime(schedule: WorkflowSchedule, times: WorkflowRunTimes,
     case "startup":
       return null;
     case "daily":
-      return findDailySlot(schedule, now, 1, (slot) => slot.getTime() > now.getTime());
+      return findDailySlot(
+        schedule,
+        now,
+        1,
+        (slot) => slot.getTime() > now.getTime() && !slotServed(slot, schedule, times),
+      );
     case "interval": {
       const intervalMs = schedule.intervalHours * HOUR_MS;
       const next = anchor(schedule, times) + intervalMs;

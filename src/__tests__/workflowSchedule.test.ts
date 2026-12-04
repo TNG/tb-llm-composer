@@ -27,6 +27,14 @@ describe("daily schedules", () => {
     expect(isRunDue(daily, { lastStartedAt: iso(at(4, 8, 1)) }, at(4, 12))).toBe(false);
   });
 
+  test("a run started by an early alarm serves its slot", () => {
+    const early = new Date(at(4, 8).getTime() - 30 * 1000);
+    expect(isRunDue(daily, { lastStartedAt: iso(at(3, 8)) }, early)).toBe(true);
+    // The alarm is rearmed for the next day, and the same slot is not due again once it passes.
+    expect(nextRunTime(daily, { lastStartedAt: iso(early) }, early)).toEqual(at(5, 8));
+    expect(isRunDue(daily, { lastStartedAt: iso(early) }, at(4, 8, 1))).toBe(false);
+  });
+
   test("times before the schedule was edited are not missed", () => {
     expect(isRunDue({ ...daily, changedAt: iso(at(4, 9)) }, {}, at(4, 10))).toBe(false);
   });

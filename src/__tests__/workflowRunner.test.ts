@@ -155,6 +155,31 @@ describe("workflow runs", () => {
     expect(result.organise.map((o) => o.status)).toEqual(["empty", "empty", "error"]);
   });
 
+  test("skips the review when every planned email stays in place", async () => {
+    planOrganiseFolderMock.mockImplementation(async (folder: { accountId: string }) => {
+      const plan = singlePlan(folder.accountId, 1);
+      return { ...plan, entries: plan.entries.map((entry) => ({ ...entry, proposedFolderIndex: null })) };
+    });
+
+    expect(await startWorkflowRun(morning, new AbortController().signal, ui)).toBe("finished");
+    expect(ui.openReview).not.toHaveBeenCalled();
+    const result = ui.showResults.mock.calls[0][0] as WorkflowRunResult;
+    expect(result.organise.map((o) => o.status)).toEqual(["applied", "applied", "error"]);
+    expect(result.organise[0].result).toEqual({ moved: 0, keptInPlace: 1, errors: 0, aborted: false });
+  });
+
+  test("a report whose accounts are all gone fails instead of searching every account", async () => {
+    planOrganiseFolderMock.mockResolvedValue(null);
+    const gone = { ...morning, reports: [{ ...morning.reports[0], accountIds: ["removed"] }] };
+
+    await startWorkflowRun(gone, new AbortController().signal, ui);
+
+    expect(generateReportMock).not.toHaveBeenCalled();
+    const result = ui.showResults.mock.calls[0][0] as WorkflowRunResult;
+    expect(result.reports[0].error).toMatch(/available/);
+    expect(result.reports[0].request.accountIds).toEqual(["removed"]);
+  });
+
   test("cancelling while planning stops the run without a review or reports", async () => {
     const controller = new AbortController();
     planOrganiseFolderMock.mockImplementation(async (folder: { accountId: string }) => {

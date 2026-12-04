@@ -165,10 +165,16 @@ function render(plan: OrganisePlanResponse): void {
   sourceLabels = plan.sourceLabels;
   // Every entry is applied on OK, but only the LLM's proposals are listed for review; pre-filter
   // matches are deterministic and get the summary line above the list instead.
-  planEntries = plan.entries;
+  // A proposal into another account's folder is not offered in the row's dropdown, so it becomes "keep
+  // in place" here — otherwise OK would apply a destination the user never saw.
+  planEntries = plan.entries.map((entry) =>
+    entry.proposedFolderIndex === null || folderIndexesFor(entry).includes(entry.proposedFolderIndex)
+      ? entry
+      : { ...entry, proposedFolderIndex: null },
+  );
   // Group the emails by the destination the model proposed. Sorting happens once, here: later manual
   // changes only update the assignment map, so rows never jump around under the user's cursor.
-  listedEntries = plan.entries.filter((entry) => !entry.viaPreFilter).sort((a, b) => groupRank(a) - groupRank(b));
+  listedEntries = planEntries.filter((entry) => !entry.viaPreFilter).sort((a, b) => groupRank(a) - groupRank(b));
   currentPage = 0;
   assignmentsByMessageId.clear();
   for (const entry of planEntries) {
@@ -184,7 +190,7 @@ function render(plan: OrganisePlanResponse): void {
     subtitleEl.textContent = `Choose where each email from ${from} should go, then click OK. ${cancelHint}`;
   }
 
-  renderPreFilterSummary(plan.entries.filter((entry) => entry.viaPreFilter));
+  renderPreFilterSummary(planEntries.filter((entry) => entry.viaPreFilter));
 
   if (listedEntries.length === 0) {
     if (listEl) listEl.replaceChildren();

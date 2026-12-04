@@ -117,10 +117,16 @@ export async function startWorkflowRun(
     }
   }
 
-  if (plans.length > 0) {
+  // Review only when something would move; plans that keep every email in place need no confirmation.
+  if (plans.some((plan) => plan.entries.some((entry) => entry.proposedFolderIndex !== null))) {
     await saveRunState(state);
     await ui.openReview(mergeOrganisePlans(plans), sourceLabels, state);
     return "awaiting-review";
+  }
+  for (const outcome of state.organise) {
+    if (outcome.status !== "planned") continue;
+    outcome.status = "applied";
+    outcome.result = { moved: 0, keptInPlace: outcome.planned ?? 0, errors: 0, aborted: false };
   }
   return runReports(state, signal, ui);
 }
@@ -172,6 +178,14 @@ async function runReports(state: WorkflowRunState, signal: AbortSignal, ui: Work
   for (const [index, step] of state.reports.entries()) {
     const title = reportStepTitle(step, index);
     const request = toReportRequest(step, listed, allAccounts.length, lastCompletedStartedAt, now);
+    if (
+      !(step.folderOnly && step.folder) &&
+      step.accountIds.length > 0 &&
+      !listed.some((a) => step.accountIds.includes(a.id))
+    ) {
+      reports.push({ title, request, error: "None of the accounts this report searches is available." });
+      continue;
+    }
     if (signal.aborted) {
       reports.push({ title, request, error: "Cancelled." });
       continue;
@@ -243,11 +257,17 @@ export function toReportRequest(
     };
   }
   const chosen = listedAccounts.filter((a) => step.accountIds.length === 0 || step.accountIds.includes(a.id));
+  // A selection whose accounts are all gone stays explicit (the run records it as unavailable): an empty
+  // list would mean every account.
+  const accountScope =
+    chosen.length === 0 && step.accountIds.length > 0
+      ? { accountIds: step.accountIds, accountNames: step.accountIds.map(nameOf) }
+      : reportAccountScope(chosen, totalAccounts);
   return {
     prompt: step.prompt,
     ...range,
     folderOnly: false,
     folder: null,
-    ...reportAccountScope(chosen, totalAccounts),
+    ...accountScope,
   };
 }

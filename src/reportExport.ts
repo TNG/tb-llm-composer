@@ -6,7 +6,10 @@ import { localDateYmd } from "./utils";
  * Exports are plain text: `email:` citation ids only resolve inside this Thunderbird session.
  */
 
-/** Copy a report (citations flattened) to the clipboard, with a fallback for no async clipboard access. */
+/**
+ * Copy a report (citations flattened) to the clipboard, with a fallback for no async clipboard access.
+ * Rejects when neither way could copy.
+ */
 export async function copyReportText(report: string): Promise<void> {
   const content = stripCitations(report);
   try {
@@ -14,10 +17,13 @@ export async function copyReportText(report: string): Promise<void> {
   } catch {
     const scratch = document.createElement("textarea");
     scratch.value = content;
-    document.body.appendChild(scratch);
-    scratch.select();
-    document.execCommand("copy");
-    scratch.remove();
+    try {
+      document.body.appendChild(scratch);
+      scratch.select();
+      if (!document.execCommand("copy")) throw new Error("The clipboard is not available.");
+    } finally {
+      scratch.remove();
+    }
   }
 }
 

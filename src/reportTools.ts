@@ -116,6 +116,8 @@ export interface ReportScope {
   /** Accounts searched when not folder-only; empty = every account. */
   accountIds: string[];
   defaultDays: number;
+  /** Start of the default window (ISO) when it was derived from a start time; searches never start later. */
+  since?: string;
   maxSearchResults: number;
   /** Max number of full message bodies get_messages may serve across the whole run. */
   maxMessageBodies: number;
@@ -419,8 +421,15 @@ function cached<T>(
   };
 }
 
-/** Build the shared query filters from tool args, using the run's default day window as a fallback. */
-function buildFilters(args: Record<string, unknown>, defaultDays: number): MessageFilters {
+/** Start of the run's default window: `defaultDays` back from now, but never after `since`. */
+function defaultFromDate(scope: ReportScope): Date {
+  const fromDays = Date.now() - scope.defaultDays * DAY_MS;
+  const since = scope.since ? Date.parse(scope.since) : Number.NaN;
+  return new Date(Number.isNaN(since) ? fromDays : Math.min(fromDays, since));
+}
+
+/** Build the shared query filters from tool args, using the run's default window as a fallback. */
+function buildFilters(args: Record<string, unknown>, scope: ReportScope): MessageFilters {
   const str = (v: unknown) => (typeof v === "string" ? v.trim() : "");
   const filters: MessageFilters = { subjectFilter: str(args.subject).toLowerCase() };
 
@@ -431,8 +440,11 @@ function buildFilters(args: Record<string, unknown>, defaultDays: number): Messa
   const recipient = str(args.recipient);
   if (recipient) filters.recipients = recipient;
 
-  const fromDays = typeof args.fromDays === "number" && args.fromDays > 0 ? args.fromDays : defaultDays;
-  if (fromDays > 0) filters.fromDate = new Date(Date.now() - fromDays * DAY_MS);
+  if (typeof args.fromDays === "number" && args.fromDays > 0) {
+    filters.fromDate = new Date(Date.now() - args.fromDays * DAY_MS);
+  } else if (scope.defaultDays > 0) {
+    filters.fromDate = defaultFromDate(scope);
+  }
   if (typeof args.toDays === "number" && args.toDays > 0) {
     filters.toDate = new Date(Date.now() - args.toDays * DAY_MS);
   }
@@ -527,7 +539,7 @@ async function handleSearchMessages(
   abortSignal: AbortSignal,
 ): Promise<SearchResult> {
   const startedAt = Date.now();
-  const filters = buildFilters(args, scope.defaultDays);
+  const filters = buildFilters(args, scope);
   const queryInfo = filtersToQueryInfo(filters);
 
   // search_messages honours the folder-only scope; an all-folders search is limited to the chosen accounts.
@@ -978,7 +990,7 @@ async function handleGetThread(
   if (norm && hits.length < cap) {
     const knownDates = hits.map((h) => Date.parse(h.date)).filter(Number.isFinite);
     const earliest = Math.min(Date.now(), ...knownDates) - THREAD_SUBJECT_LOOKBACK_DAYS * DAY_MS;
-    const fromDate = new Date(Math.min(earliest, Date.now() - scope.defaultDays * DAY_MS));
+    const fromDate = new Date(Math.min(earliest, defaultFromDate(scope).getTime()));
     const scan = await collectHeaders({ fromDate, ...accountFilter(scope) }, cap * 2, norm, abortSignal);
     subjectTruncated = scan.truncated;
     for (const hit of scan.hits) {
@@ -1016,7 +1028,7 @@ async function handleAggregateMessages(
 }> {
   const startedAt = Date.now();
   const groupBy = typeof args.groupBy === "string" ? args.groupBy : "author";
-  const filters = buildFilters(args, scope.defaultDays);
+  const filters = buildFilters(args, scope);
   const queryInfo = filtersToQueryInfo(filters);
 
   Object.assign(queryInfo, await resolveScopeFilter(scope));
