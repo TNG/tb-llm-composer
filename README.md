@@ -34,7 +34,7 @@ Open the preference window of the plugin.
 Specify the following things:
 
 - URL: The URL to the endpoint of the LLM.
-  If you don't have access to an LLM, try https://github.com/cheahjs/free-llm-api-resources
+  If you don't have access to an LLM, try https://github.com/mnfst/awesome-free-llm-apis
 - Api token: Leave empty if public, otherwise obtain one.
 - Optionally: Set a model in "Other options" if the api allows it
 
