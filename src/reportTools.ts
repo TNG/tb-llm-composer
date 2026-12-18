@@ -2,6 +2,7 @@ import { type QueryInfo, queryMessages } from "./emailHelpers";
 import { extractTextFromPart, resolveFolderPath } from "./emailOrganising";
 import type { LlmToolDefinition, LlmToolHandler } from "./llmConnection";
 import { cleanReportBody } from "./reportBodyCleanup";
+import { gateFor, isExcludedFolder, loadExcludedFolders, type MessageGate } from "./reportExclusions";
 import { DAY_MS } from "./utils";
 
 /** Safety ceiling on how many headers aggregate_messages will enumerate (local paging, no bodies). */
@@ -199,6 +200,8 @@ interface ReportToolState {
   cache: Map<string, Promise<unknown>>;
   /** The scope's resolved query restriction, so a folder-only search looks its folder up once. */
   scopeFilter?: Promise<ScopeFilter>;
+  /** Rejects Junk/Trash mail; the folder list is loaded once per scope. */
+  gate?: Promise<MessageGate>;
 }
 
 const toolStates = new WeakMap<ReportScope, ReportToolState>();
@@ -210,6 +213,12 @@ function toolStateFor(scope: ReportScope): ReportToolState {
     toolStates.set(scope, state);
   }
   return state;
+}
+
+/** The scope's Junk/Trash gate, loaded on first use. */
+function messageGate(state: ReportToolState): Promise<MessageGate> {
+  state.gate ??= loadExcludedFolders().then(gateFor);
+  return state.gate;
 }
 
 /** Mutable per-run budget shared by all get_messages calls so full bodies stay bounded. */
@@ -381,10 +390,12 @@ export function createReportToolHandlers(
     get_messages: cached(
       state,
       "get_messages",
-      (args) => handleGetMessages(args, budget, abortSignal),
+      async (args) => handleGetMessages(args, budget, await messageGate(state), abortSignal),
       (result) => result.skipped.length === 0,
     ),
-    get_thread: cached(state, "get_thread", (args) => handleGetThread(args, scope, abortSignal)),
+    get_thread: cached(state, "get_thread", async (args) =>
+      handleGetThread(args, scope, await messageGate(state), abortSignal),
+    ),
     aggregate_messages: cached(state, "aggregate_messages", (args) =>
       handleAggregateMessages(args, scope, state, abortSignal),
     ),
@@ -545,7 +556,8 @@ async function handleSearchMessages(
   // search_messages honours the folder-only scope; an all-folders search is limited to the chosen accounts.
   Object.assign(queryInfo, await resolveScopeFilter(scope));
 
-  const result = await searchWithFullTextFallback(queryInfo, filters, scope, state, abortSignal);
+  const allowed = await messageGate(state);
+  const result = await searchWithFullTextFallback(queryInfo, filters, scope, state, allowed, abortSignal);
 
   console.log(
     "REPORT: search_messages completed " +
@@ -566,12 +578,20 @@ async function searchWithFullTextFallback(
   filters: MessageFilters,
   scope: ReportScope,
   state: ReportToolState,
+  allowed: MessageGate,
   abortSignal: AbortSignal,
 ): Promise<SearchResult> {
   const fullText = filters.fullText;
   const cap = scope.maxSearchResults;
   if (fullText && (await fullTextUsable(scope, state))) {
-    const scan = await collectHeaders(queryInfo, cap, filters.subjectFilter, abortSignal, FULL_TEXT_QUERY_TIMEOUT_MS);
+    const scan = await collectHeaders(
+      queryInfo,
+      cap,
+      filters.subjectFilter,
+      allowed,
+      abortSignal,
+      FULL_TEXT_QUERY_TIMEOUT_MS,
+    );
     if (!scan.timedOut) return { hits: scan.hits, returned: scan.hits.length, truncated: scan.truncated };
     await markFullTextStalled(scope, state);
     console.warn("REPORT: full-text search timed out; matching query terms against headers from now on");
@@ -589,7 +609,7 @@ async function searchWithFullTextFallback(
   }
   if (fullText) {
     const { fullText: _unused, ...headerQuery } = queryInfo;
-    const scan = await collectHeaderMatches(headerQuery, fullText, cap, filters.subjectFilter, abortSignal);
+    const scan = await collectHeaderMatches(headerQuery, fullText, cap, filters.subjectFilter, allowed, abortSignal);
     return {
       hits: scan.hits,
       returned: scan.hits.length,
@@ -598,7 +618,7 @@ async function searchWithFullTextFallback(
       note: FULL_TEXT_FALLBACK_NOTE,
     };
   }
-  const scan = await collectHeaders(queryInfo, cap, filters.subjectFilter, abortSignal);
+  const scan = await collectHeaders(queryInfo, cap, filters.subjectFilter, allowed, abortSignal);
   return {
     hits: scan.hits,
     returned: scan.hits.length,
@@ -634,6 +654,9 @@ async function lookUpScopeFilter(scope: ReportScope): Promise<ScopeFilter> {
   if (!target) {
     throw new Error(`Could not resolve the active folder "${scope.folder.path}" for a folder-only search.`);
   }
+  if (isExcludedFolder(target, await loadExcludedFolders())) {
+    throw new Error(`The folder "${scope.folder.path}" is a Junk/Trash folder; reports never read from it.`);
+  }
   // The MV3 query API restricts folders by id only; without one we would silently widen the
   // folder-only search to every folder, so fail loudly instead.
   const withId = target as browser.folders.MailFolder & { id?: string };
@@ -662,12 +685,13 @@ async function collectHeaders(
   queryInfo: QueryInfo,
   cap: number,
   subjectFilter: string,
+  allowed: MessageGate,
   abortSignal: AbortSignal,
   timeoutMs: number = QUERY_TIMEOUT_MS,
 ): Promise<{ hits: SearchHit[]; truncated: boolean; timedOut: boolean }> {
   const hits: SearchHit[] = [];
   let full = false;
-  const { complete, timedOut } = await scanHeaders(queryInfo, abortSignal, timeoutMs, (msg) => {
+  const { complete, timedOut } = await scanHeaders(queryInfo, allowed, abortSignal, timeoutMs, (msg) => {
     if (subjectFilter && !(msg.subject ?? "").toLowerCase().includes(subjectFilter)) return true;
     if (hits.length >= cap) {
       full = true;
@@ -680,11 +704,12 @@ async function collectHeaders(
 }
 
 /**
- * Visit every distinct message a query returns, page by page, until `visit` returns false. A failed or
- * stalled page ends the scan; `complete` is false whenever it ended early for any reason.
+ * Visit every distinct message a query returns that passes `allowed`, page by page, until `visit` returns
+ * false. A failed or stalled page ends the scan; `complete` is false whenever it ended early for any reason.
  */
 async function scanHeaders(
   queryInfo: QueryInfo,
+  allowed: MessageGate,
   abortSignal: AbortSignal,
   timeoutMs: number,
   visit: (msg: browser.messages.MessageHeader) => boolean,
@@ -697,6 +722,7 @@ async function scanHeaders(
     for (const msg of page.messages) {
       if (msg.id === undefined || seenIds.has(msg.id)) continue;
       seenIds.add(msg.id);
+      if (!allowed(msg)) continue;
       if (!visit(msg)) return { complete: false, timedOut: false };
     }
     if (!page.id) return { complete: true, timedOut: false };
@@ -750,12 +776,13 @@ async function collectHeaderMatches(
   fullText: string,
   cap: number,
   subjectFilter: string,
+  allowed: MessageGate,
   abortSignal: AbortSignal,
 ): Promise<{ hits: SearchHit[]; truncated: boolean; timedOut: boolean }> {
   const terms = queryTerms(fullText);
   const matches: Array<{ score: number; hit: SearchHit }> = [];
   let scanned = 0;
-  const { complete, timedOut } = await scanHeaders(queryInfo, abortSignal, QUERY_TIMEOUT_MS, (msg) => {
+  const { complete, timedOut } = await scanHeaders(queryInfo, allowed, abortSignal, QUERY_TIMEOUT_MS, (msg) => {
     if (subjectFilter && !(msg.subject ?? "").toLowerCase().includes(subjectFilter)) return true;
     const text = headerText(msg);
     const score = terms.filter((t) => text.includes(t)).length;
@@ -800,9 +827,12 @@ function toHit(msg: browser.messages.MessageHeader): SearchHit {
   };
 }
 
+export const EXCLUDED_REASON = "This message is in Junk/Trash or marked as junk; reports never read it.";
+
 async function handleGetMessages(
   args: Record<string, unknown>,
   budget: BodyBudget,
+  allowed: MessageGate,
   abortSignal: AbortSignal,
 ): Promise<{
   messages: MessageWithBody[];
@@ -836,6 +866,11 @@ async function handleGetMessages(
         abortSignal,
         `read message ${id}`,
       );
+      if (!allowed(header)) {
+        budget.bodiesRemaining += 1;
+        skipped.push({ id, reason: EXCLUDED_REASON });
+        continue;
+      }
       const full = await guardedRead<browser.messages.MessagePart>(
         browser.messages.getFull(id),
         abortSignal,
@@ -884,6 +919,7 @@ function parseMessageIds(value: string | undefined): string[] {
 async function handleGetThread(
   args: Record<string, unknown>,
   scope: ReportScope,
+  allowed: MessageGate,
   abortSignal: AbortSignal,
 ): Promise<{ messages: SearchHit[]; truncated: boolean }> {
   const startedAt = Date.now();
@@ -912,6 +948,7 @@ async function handleGetThread(
       `No message exists with id ${id}. Use an id returned by a recent search_messages call. (${(e as Error).message})`,
     );
   }
+  if (!allowed(header)) throw new Error(EXCLUDED_REASON);
 
   // The full message is only needed to read References/In-Reply-To. IMAP body streaming can stall or
   // fail ("Error while streaming message … Status …"); if it does, fall back to a subject-only thread
@@ -975,7 +1012,7 @@ async function handleGetThread(
       continue;
     }
     for (const msg of page.messages) {
-      if (msg.id !== undefined && !seenIds.has(msg.id) && hits.length < cap) {
+      if (msg.id !== undefined && !seenIds.has(msg.id) && hits.length < cap && allowed(msg)) {
         seenIds.add(msg.id);
         hits.push(toHit(msg));
       }
@@ -991,7 +1028,7 @@ async function handleGetThread(
     const knownDates = hits.map((h) => Date.parse(h.date)).filter(Number.isFinite);
     const earliest = Math.min(Date.now(), ...knownDates) - THREAD_SUBJECT_LOOKBACK_DAYS * DAY_MS;
     const fromDate = new Date(Math.min(earliest, defaultFromDate(scope).getTime()));
-    const scan = await collectHeaders({ fromDate, ...accountFilter(scope) }, cap * 2, norm, abortSignal);
+    const scan = await collectHeaders({ fromDate, ...accountFilter(scope) }, cap * 2, norm, allowed, abortSignal);
     subjectTruncated = scan.truncated;
     for (const hit of scan.hits) {
       if (hits.length >= cap) break;
@@ -1032,12 +1069,13 @@ async function handleAggregateMessages(
   const queryInfo = filtersToQueryInfo(filters);
 
   Object.assign(queryInfo, await resolveScopeFilter(scope));
+  const allowed = await messageGate(state);
 
   const countMatches = async (info: QueryInfo, terms: string[] | null, timeoutMs: number) => {
     // With terms, headers are scored like search_messages' fallback and only the kept ones are counted.
     const matches: Array<{ score: number; msg: browser.messages.MessageHeader }> = [];
     let reachedCap = false;
-    const { complete, timedOut } = await scanHeaders(info, abortSignal, timeoutMs, (msg) => {
+    const { complete, timedOut } = await scanHeaders(info, allowed, abortSignal, timeoutMs, (msg) => {
       if (filters.subjectFilter && !(msg.subject ?? "").toLowerCase().includes(filters.subjectFilter)) return true;
       let score = 1;
       if (terms) {
