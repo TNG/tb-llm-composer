@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { type LlmApiRequestMessage, LlmRoles } from "../llmConnection";
+import { type LlmApiRequestMessage, LlmRoles, TOOL_PARTS_PREAMBLE } from "../llmConnection";
 import { compactReportHistory } from "../reportHistory";
 
 function toolResult(name: string, payload: unknown): LlmApiRequestMessage {
@@ -27,6 +27,22 @@ function bigBodies(): LlmApiRequestMessage {
 }
 
 describe("compactReportHistory", () => {
+  test("replaces old attachment files and attachment texts with stubs", () => {
+    const files: LlmApiRequestMessage = {
+      role: LlmRoles.USER,
+      content: [
+        { type: "text", text: TOOL_PARTS_PREAMBLE },
+        { type: "image_url", image_url: { url: `data:image/png;base64,${"A".repeat(40_000)}` } },
+      ],
+    };
+    const texts = toolResult("get_attachments", { id: 1, read: [{ partName: "1.2", content: "c".repeat(30_000) }] });
+    const conversation: LlmApiRequestMessage[] = [texts, files];
+    for (let i = 0; i < 6; i++) conversation.push(assistant);
+    compactReportHistory(conversation);
+    expect(conversation[0].content).toMatch(/call get_attachments again/i);
+    expect(conversation[1].content).toMatch(/Call get_attachments again/);
+  });
+
   test("leaves a small conversation untouched", () => {
     const conversation = [toolResult("search_messages", { hits: [{ id: 1 }] }), assistant, assistant, assistant];
     const before = structuredClone(conversation);

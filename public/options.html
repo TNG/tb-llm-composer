@@ -845,6 +845,45 @@
             </label>
             <input type="number" id="report_max_total_body_chars" name="report max total body chars" min="1" step="1" />
           </div>
+          <h3>
+            Attachments
+            <span class="info-icon" title="Reports never read mail in Junk or Trash (or marked as junk), and attachment content is passed to the model as untrusted data.">i</span>
+          </h3>
+          <div class="form-group checkbox-row">
+            <input type="checkbox" id="report_attachments_enabled" name="report attachments enabled" />
+            <label for="report_attachments_enabled">
+              Let reports read attachments
+              <span class="info-icon" title="Adds a get_attachments tool: the model can list a message's attachments and read text files (txt, csv, json, ics, md, html, eml…). Text counts against the body character budget above.">i</span>
+            </label>
+          </div>
+          <div class="form-group checkbox-row">
+            <input type="checkbox" id="report_attachment_images" name="report attachment images" />
+            <label for="report_attachment_images">
+              Send images (model supports vision)
+              <span class="info-icon" title="PNG, JPEG, GIF and WebP attachments are sent as image_url content parts. Only enable this if your model accepts images.">i</span>
+            </label>
+          </div>
+          <div class="form-group checkbox-row">
+            <input type="checkbox" id="report_attachment_pdf" name="report attachment pdf" />
+            <label for="report_attachment_pdf">
+              Send PDF files (endpoint accepts file input)
+              <span class="info-icon" title="PDFs are sent as OpenAI-style file content parts. Many self-hosted servers (vLLM, llama.cpp, Ollama) do not support these. PDFs cost far more tokens than text.">i</span>
+            </label>
+          </div>
+          <div class="form-group form-row">
+            <label for="report_max_attachments">
+              Max attachments read per report:
+              <span class="info-icon" title="Attachments the model may read in one report run (listing them is free).">i</span>
+            </label>
+            <input type="number" id="report_max_attachments" name="report max attachments" min="1" step="1" />
+          </div>
+          <div class="form-group form-row">
+            <label for="report_max_attachment_kb">
+              Max attachment size (KB):
+              <span class="info-icon" title="Larger attachments are never read.">i</span>
+            </label>
+            <input type="number" id="report_max_attachment_kb" name="report max attachment kb" min="1" step="1" />
+          </div>
         </div>
 
         <div class="settings-section">

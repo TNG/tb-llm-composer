@@ -9,6 +9,7 @@ import {
   type TgiErrorResponse,
 } from "./llmConnection";
 import { getAdvancedPrompt, getPluginOptions, type Options, shouldStripThinkTag } from "./optionsParams";
+import { type AttachmentPolicy, getAttachmentsToolDefinition } from "./reportAttachments";
 import { compactReportHistory } from "./reportHistory";
 import {
   accountSetKey,
@@ -306,6 +307,17 @@ function assertNonEmptyReport(rawReport: string, finalReport: string): void {
   );
 }
 
+/** What reports may read from attachments, or undefined while attachments are off. */
+export function attachmentPolicy(options: Options): AttachmentPolicy | undefined {
+  if (!options.reportAttachmentsEnabled) return undefined;
+  return {
+    images: options.reportAttachmentImages,
+    pdf: options.reportAttachmentPdf,
+    maxBytes: options.reportMaxAttachmentKb * 1024,
+    maxAttachments: options.reportMaxAttachments,
+  };
+}
+
 /** Shared agentic loop for both fresh and continued report runs. */
 async function runReportLoop(
   messages: LlmApiRequestMessage[],
@@ -316,13 +328,15 @@ async function runReportLoop(
   onProgress?: (progress: AgenticProgress) => void,
 ): Promise<ReportSession> {
   const options = await getPluginOptions();
-  const handlers = createReportToolHandlers(scope, abortSignal);
+  const policy = attachmentPolicy(options);
+  const handlers = createReportToolHandlers(scope, abortSignal, policy);
+  const tools = policy ? [...reportToolDefinitions, getAttachmentsToolDefinition(policy)] : reportToolDefinitions;
   console.log(`REPORT: entering agentic loop (maxSteps=${maxSteps}, maxSearchResults=${scope.maxSearchResults})`);
 
   try {
     const { report: rawReport, messages: finalMessages } = await runAgenticLlm(
       messages,
-      reportToolDefinitions,
+      tools,
       handlers,
       abortSignal,
       maxSteps,

@@ -5,6 +5,8 @@ import {
   type LlmToolDefinition,
   runAgenticLlm,
   sendContentToLlm,
+  TOOL_PARTS_PREAMBLE,
+  ToolResultWithParts,
 } from "../llmConnection";
 import { getMockResponseBody, mockBrowser, mockBrowserAndFetch } from "./testUtils";
 
@@ -214,6 +216,23 @@ describe("runAgenticLlm", () => {
     const roles = secondBody.messages.map((m: { role: string }) => m.role);
     expect(roles).toContain("assistant");
     expect(roles).toContain("tool");
+  });
+
+  test("sends a tool's file parts in a user message after the tool results", async () => {
+    mockBrowser({ options: { model: MOCK_MODEL_URL } });
+    global.fetch = vi
+      .fn()
+      .mockResolvedValueOnce(okJson(toolCallResponse("search_messages", "{}")))
+      .mockResolvedValueOnce(okJson(finalResponse("Seen")));
+    const image = { type: "image_url" as const, image_url: { url: "data:image/png;base64,AAAA" } };
+    const handler = vi.fn().mockResolvedValue(new ToolResultWithParts({ read: 1 }, [image]));
+
+    await runAgenticLlm([{ content: "go", role: LlmRoles.USER }], TOOLS, { search_messages: handler }, abortSignal, 4);
+
+    const secondBody = JSON.parse(vi.mocked(global.fetch).mock.calls[1][1]?.body as string);
+    const [toolResult, parts] = secondBody.messages.slice(-2);
+    expect(toolResult).toMatchObject({ role: "tool", content: '{"read":1}' });
+    expect(parts).toEqual({ role: "user", content: [{ type: "text", text: TOOL_PARTS_PREAMBLE }, image] });
   });
 
   test("runs one step's tool calls concurrently, keeps result order, and drops think text from history", async () => {

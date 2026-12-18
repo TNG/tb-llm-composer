@@ -60,7 +60,9 @@ describe("reportExclusions", () => {
     expect(isExcludedFolder({ accountId: "a2", path: "/Trash/Old" } as browser.folders.MailFolder, excluded)).toBe(
       false,
     );
-    expect(isExcludedMessage(header(1, inbox, { junk: true }) as browser.messages.MessageHeader, excluded)).toBe(true);
+    expect(
+      isExcludedMessage(header(1, inbox, { junk: true }) as unknown as browser.messages.MessageHeader, excluded),
+    ).toBe(true);
   });
 
   test("search_messages and aggregate_messages skip excluded messages", async () => {

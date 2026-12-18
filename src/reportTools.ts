@@ -1,6 +1,7 @@
 import { type QueryInfo, queryMessages } from "./emailHelpers";
 import { extractTextFromPart, resolveFolderPath } from "./emailOrganising";
 import type { LlmToolDefinition, LlmToolHandler } from "./llmConnection";
+import { type AttachmentPolicy, handleGetAttachments, skippedForBudget } from "./reportAttachments";
 import { cleanReportBody } from "./reportBodyCleanup";
 import { gateFor, isExcludedFolder, loadExcludedFolders, type MessageGate } from "./reportExclusions";
 import { DAY_MS } from "./utils";
@@ -221,10 +222,11 @@ function messageGate(state: ReportToolState): Promise<MessageGate> {
   return state.gate;
 }
 
-/** Mutable per-run budget shared by all get_messages calls so full bodies stay bounded. */
+/** Mutable per-run budget shared by all get_messages / get_attachments calls so what is read stays bounded. */
 interface BodyBudget {
   bodiesRemaining: number;
   charsRemaining: number;
+  attachmentsRemaining: number;
 }
 
 /** Common metadata filters accepted by search_messages and aggregate_messages. */
@@ -373,18 +375,41 @@ export const reportToolDefinitions: LlmToolDefinition[] = [
   },
 ];
 
-/** Build tool handlers bound to a specific report scope, sharing one body budget across the run. */
+/**
+ * Build tool handlers bound to a specific report scope, sharing one body budget across the run.
+ * get_attachments is only registered with an attachment policy.
+ */
 export function createReportToolHandlers(
   scope: ReportScope,
   // The run's abort signal, so message reads can time out / be cancelled instead of stalling the loop.
   abortSignal: AbortSignal = new AbortController().signal,
+  attachmentPolicy?: AttachmentPolicy,
 ): Record<string, LlmToolHandler> {
   const budget: BodyBudget = {
     bodiesRemaining: scope.maxMessageBodies,
     charsRemaining: scope.maxTotalBodyChars,
+    attachmentsRemaining: attachmentPolicy?.maxAttachments ?? 0,
   };
   const state = toolStateFor(scope);
+  const attachmentTool: Record<string, LlmToolHandler> = attachmentPolicy
+    ? {
+        get_attachments: cached(
+          state,
+          "get_attachments",
+          async (args) =>
+            handleGetAttachments(args, {
+              policy: attachmentPolicy,
+              budget,
+              allowed: await messageGate(state),
+              inScope: (msg) => inAccountScope(msg, scope),
+              read: (operation, what) => guardedRead(operation, abortSignal, what),
+            }),
+          (result) => !skippedForBudget(result),
+        ),
+      }
+    : {};
   return {
+    ...attachmentTool,
     search_messages: cached(state, "search_messages", (args) => handleSearchMessages(args, scope, state, abortSignal)),
     // A result with budget-skipped ids is not cached: a refinement starts with a fresh budget.
     get_messages: cached(
@@ -674,6 +699,14 @@ function accountFilter(scope: ReportScope): Pick<QueryInfo, "accountId"> {
   if (scope.folderOnly && scope.folder?.accountId) return { accountId: scope.folder.accountId };
   if (scope.accountIds.length === 0) return {};
   return { accountId: scope.accountIds.length === 1 ? scope.accountIds[0] : [...scope.accountIds] };
+}
+
+/** Whether a message belongs to one of the accounts the scope may touch. */
+function inAccountScope(msg: browser.messages.MessageHeader, scope: ReportScope): boolean {
+  const { accountId } = accountFilter(scope);
+  if (accountId === undefined) return true;
+  const accountIds = Array.isArray(accountId) ? accountId : [accountId];
+  return accountIds.includes(msg.folder?.accountId ?? "");
 }
 
 /**
