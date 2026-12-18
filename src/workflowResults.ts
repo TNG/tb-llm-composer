@@ -1,10 +1,12 @@
 import type { OrganiseResult } from "./emailOrganising";
 import { rememberPopupSize } from "./popupSize";
-import { copyReportText, downloadReport, handleCitationClick } from "./reportExport";
+import { ReportEditor } from "./reportEditor";
+import { copyReportText, downloadReport, handleCitationClick, renderReportFiles } from "./reportExport";
 import { renderReportHtml } from "./reportMarkdown";
 import {
   getLastWorkflowResult,
   LAST_RESULT_KEY,
+  saveEditedWorkflowReport,
   type WorkflowOrganiseOutcome,
   type WorkflowRunResult,
 } from "./workflows";
@@ -13,6 +15,8 @@ const titleEl = document.querySelector<HTMLHeadingElement>("#title");
 const subtitleEl = document.querySelector<HTMLParagraphElement>("#subtitle");
 const statusEl = document.querySelector<HTMLParagraphElement>("#status");
 const resultsEl = document.querySelector<HTMLElement>("#results");
+/** The run shown; storing an edit changes the stored run too, which must not re-render (closing editors). */
+let shownRunId: string | undefined;
 
 init().catch((e) => {
   console.error("WORKFLOW-RESULTS: initialization failed", e);
@@ -24,7 +28,8 @@ async function init(): Promise<void> {
   resultsEl?.addEventListener("click", (event) => void onResultsClick(event));
   // A run finishing while this window is open replaces what it shows.
   browser.storage.onChanged.addListener((changes: Record<string, unknown>, areaName: string) => {
-    if (areaName === "local" && LAST_RESULT_KEY in changes) void load();
+    const change = changes[LAST_RESULT_KEY] as { newValue?: WorkflowRunResult } | undefined;
+    if (areaName === "local" && change && change.newValue?.runId !== shownRunId) void load();
   });
   await load();
 }
@@ -40,6 +45,7 @@ async function load(): Promise<void> {
 }
 
 function render(result: WorkflowRunResult): void {
+  shownRunId = result.runId;
   if (titleEl) titleEl.textContent = `Workflow "${result.workflowName}"`;
   document.title = `Workflow results — ${result.workflowName}`;
   const finished = new Date(result.finishedAt).toLocaleString();
@@ -65,13 +71,34 @@ function render(result: WorkflowRunResult): void {
   result.reports.forEach((report, index) => {
     const card = createCard(report.title);
     if (report.report) {
-      const text = report.report;
-      addHeaderButton(card, "Copy", () => void copyReport(text));
-      addHeaderButton(card, "Save .md", () => saveReport(report.title, text));
-      addHeaderButton(card, "Refine…", () => void openInReportWindow(index));
+      let text = report.report;
       const article = document.createElement("article");
       article.className = "report-rendered";
       article.appendChild(renderReportHtml(text));
+      const editor = new ReportEditor(
+        article,
+        addHeaderButton(card, "Edit", () => {}),
+        () => text,
+        (edited) => {
+          const changed = edited !== text;
+          text = edited;
+          article.replaceChildren(renderReportHtml(text));
+          if (changed) void storeEdit(result.runId, index, text);
+        },
+      );
+      addHeaderButton(card, "Copy", () => {
+        editor.finish();
+        void copyReport(text);
+      });
+      addHeaderButton(card, "Save .md", () => {
+        editor.finish();
+        saveReport(report.title, text);
+      });
+      addHeaderButton(card, "Refine…", () => {
+        editor.finish();
+        void openInReportWindow(index);
+      });
+      if (report.files?.length) card.appendChild(renderReportFiles(report.files, setStatus));
       card.appendChild(article);
     } else {
       const error = document.createElement("p");
@@ -118,12 +145,23 @@ function createCard(title: string): HTMLElement {
   return card;
 }
 
-function addHeaderButton(card: HTMLElement, label: string, onClick: () => void): void {
+function addHeaderButton(card: HTMLElement, label: string, onClick: () => void): HTMLButtonElement {
   const button = document.createElement("button");
   button.type = "button";
   button.textContent = label;
   button.addEventListener("click", onClick);
   card.querySelector(".card-header")?.appendChild(button);
+  return button;
+}
+
+/** Persist an edited report so copy/save and "Refine…" (which reads the stored run) use it. */
+async function storeEdit(runId: string, index: number, text: string): Promise<void> {
+  try {
+    const saved = await saveEditedWorkflowReport(runId, index, text);
+    setStatus(saved ? "Edits saved." : "A newer run replaced these results; the edit was not saved.");
+  } catch (e) {
+    setStatus(`Could not save the edit: ${(e as Error).message}`);
+  }
 }
 
 async function copyReport(text: string): Promise<void> {

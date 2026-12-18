@@ -87,6 +87,12 @@ export interface Options {
   reportDefaultDays: number; // prefilled "days in the past" value in the report window
   reportDisableThinking: boolean; // send chat_template_kwargs.enable_thinking=false on every report step
   reportIncludeLocalFolders: boolean; // offer the "Local Folders" account in the report window's account list
+  reportAttachmentsEnabled: boolean; // let reports list and read attachments (never from Junk/Trash)
+  reportAttachmentImages: boolean; // send image attachments to the model (needs a vision model)
+  reportAttachmentPdf: boolean; // send PDF attachments as files (needs an endpoint accepting file input)
+  reportMaxAttachments: number; // attachments read per report run
+  reportMaxAttachmentKb: number; // larger attachments are never read
+  reportFileOutputEnabled: boolean; // let reports create text files the user can save (create_file)
   confirmMovesBeforeApplying: boolean; // show a confirmation popup to review moves; if false, move automatically
   showAdvancedOptions: boolean; // the settings below only apply while this is on
   featureEndpoints: Partial<Record<LlmFeature, FeatureEndpointOverride>>;
@@ -127,6 +133,12 @@ export const DEFAULT_OPTIONS: Options = {
   reportDefaultDays: 30,
   reportDisableThinking: false,
   reportIncludeLocalFolders: false,
+  reportAttachmentsEnabled: false,
+  reportAttachmentImages: false,
+  reportAttachmentPdf: false,
+  reportMaxAttachments: 10,
+  reportMaxAttachmentKb: 5120,
+  reportFileOutputEnabled: false,
   confirmMovesBeforeApplying: true,
   showAdvancedOptions: false,
   featureEndpoints: {},

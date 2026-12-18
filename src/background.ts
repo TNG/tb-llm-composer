@@ -10,8 +10,8 @@ import {
   type OrganisePlan,
   type OrganisePlanEntry,
   type OrganiseResult,
-  organiseCurrentFolder,
-  planOrganiseCurrentFolder,
+  organiseFolder,
+  planOrganiseFolder,
 } from "./emailOrganising";
 import { handleKeepAliveAlarm } from "./keepAlive";
 import { executeLlmAction, type LlmPluginAction, writeSummaryAnswer } from "./llmButtonClickHandling";
@@ -31,14 +31,16 @@ import {
 } from "./menu";
 import { notifyOnError, timedNotification } from "./notifications";
 import { getPluginOptions } from "./optionsParams";
-import { deleteFromOriginalTabCache, storeOriginalReplyText } from "./originalTabConversation";
+import { deleteFromOriginalTabCache, migrateLegacyTabCache, storeOriginalReplyText } from "./originalTabConversation";
 import { createPopupWindow, extensionPageUrl } from "./popupSize";
+import type { ReportFile } from "./reportFiles";
 import {
   continueReport,
   continueReportWithoutSearch,
   generateReport,
   type ReportRequest,
   rebuildSessionFromReport,
+  withEditedReport,
 } from "./reportGeneration";
 import type { ReportScope } from "./reportTools";
 import { sessionStore, takeStored } from "./sessionStore";
@@ -68,8 +70,8 @@ import OnClickData = browser.menus.OnClickData;
 // Otherwise, the shortcuts may not work if the background script is not running (which is after 90s of idling or so)
 browser.commands.onCommand.addListener((command: string, tab: Tab) => {
   // The toolbar-action commands aren't compose actions; route them to their handlers.
-  if (command === "organise-folder") return void toggleOrganiseFolder();
-  if (command === "create-report") return void openReportWindow();
+  if (command === "organise-folder") return void toggleOrganiseFolder(tab?.windowId);
+  if (command === "create-report") return void openReportWindow({ windowId: tab?.windowId });
   return void executeLlmAction(command as LlmPluginAction, tab);
 });
 
@@ -85,11 +87,13 @@ browser.runtime.onStartup.addListener(() => void syncWorkflowSchedules(true));
 browser.runtime.onInstalled.addListener(() => void syncWorkflowSchedules(false));
 
 browser.tabs.onCreated.addListener(async (tab: Tab) => {
-  await storeOriginalReplyText(tab);
-  await enableSummarizeMenuEntryIfReply(tab);
+  if (!tab.id) return;
+  const tabDetails = await browser.compose.getComposeDetails(tab.id);
+  await Promise.all([storeOriginalReplyText(tab.id, tabDetails), enableSummarizeMenuEntryIfReply(tabDetails)]);
 });
 
 browser.tabs.onRemoved.addListener(deleteFromOriginalTabCache);
+void migrateLegacyTabCache().catch((e) => console.warn("LLM-CONVO-CACHE: could not migrate the old cache", e));
 
 // The toolbar action menu (organise/report) and the compose_action menu
 // (compose/summarize) share the browser.menus namespace. Route the action-menu
@@ -97,9 +101,9 @@ browser.tabs.onRemoved.addListener(deleteFromOriginalTabCache);
 browser.menus.onClicked.addListener((info: OnClickData, tab?: Tab) => {
   const menuItemId = `${info.menuItemId}`;
   // "organise-folder" starts a run; the cancel entry (shown while a job is in progress) aborts it.
-  if (menuItemId === "organise-folder") return void toggleOrganiseFolder();
+  if (menuItemId === "organise-folder") return void toggleOrganiseFolder(tab?.windowId);
   if (menuItemId === cancelJobMenuEntry.id) return void cancelRunningJob();
-  if (menuItemId === "create-report") return void openReportWindow();
+  if (menuItemId === "create-report") return void openReportWindow({ windowId: tab?.windowId });
   if (menuItemId.startsWith(RUN_WORKFLOW_MENU_PREFIX)) {
     return void runWorkflow(menuItemId.slice(RUN_WORKFLOW_MENU_PREFIX.length));
   }
@@ -222,8 +226,11 @@ async function setJobActionState(status: string | null) {
 
 // ── Organise-folder action ─────────────────────────────────────────────────────
 
-/** Start organising the active folder, or cancel the running job if one exists. */
-async function toggleOrganiseFolder(): Promise<void> {
+/**
+ * Start organising the folder shown in `windowId` (the window the action was started from), or cancel
+ * the running job if one exists.
+ */
+async function toggleOrganiseFolder(windowId?: number): Promise<void> {
   const options = await getPluginOptions();
   const confirmBeforeMoving = options.confirmMovesBeforeApplying ?? true;
 
@@ -238,9 +245,10 @@ async function toggleOrganiseFolder(): Promise<void> {
 
   await notifyOnError(async () => {
     try {
+      const source = await getActiveMailFolder(windowId);
       if (confirmBeforeMoving) {
         // Classify only, then let the user confirm/adjust in a popup before anything moves.
-        const plan = await planOrganiseCurrentFolder(abortController.signal, onProgress);
+        const plan = await planOrganiseFolder(source, abortController.signal, onProgress);
         // Classification is done and the popup takes over from here, so end the "Organising…" UI NOW,
         // while the background is still active. Deferring to `finally` is unsafe: opening the popup
         // hands focus to the new window and MV3 may suspend the idle background before the deferred
@@ -258,7 +266,7 @@ async function toggleOrganiseFolder(): Promise<void> {
         }
       } else {
         // Classify and move automatically, in batches.
-        await organiseCurrentFolder(abortController.signal, onProgress);
+        await organiseFolder(source, abortController.signal, onProgress);
       }
     } finally {
       // Safety net for the automatic path and for any error/abort before the popup handoff.
@@ -577,15 +585,22 @@ const reportAbortControllers = new Map<number, AbortController>();
 const reportSessions = new Map<number, { messages: LlmApiRequestMessage[]; scope: ReportScope }>();
 
 /**
- * Open the report window, seeding it with the active folder context via URL params — or, with
- * `workflowReport`, with that report of the last workflow run (its scope and text) to refine it.
+ * Open the report window, seeding it with the folder shown in `windowId` (the window it was started
+ * from) via URL params — or, with `workflowReport`, with that report of the last workflow run (its
+ * scope and text) to refine it.
  */
-async function openReportWindow(workflowReport?: number): Promise<void> {
+async function openReportWindow({
+  workflowReport,
+  windowId,
+}: {
+  workflowReport?: number;
+  windowId?: number;
+}): Promise<void> {
   const params = new URLSearchParams();
   if (workflowReport !== undefined) {
     params.set("workflowReport", `${workflowReport}`);
   } else {
-    const folder = await getActiveMailFolder();
+    const folder = await getActiveMailFolder(windowId);
     if (folder?.accountId) params.set("accountId", folder.accountId);
     if (folder?.path) params.set("path", folder.path);
     if (folder?.name) params.set("name", folder.name);
@@ -599,6 +614,7 @@ async function runReport(
   continueConversation: boolean,
   noSearch: boolean,
   currentReport?: string,
+  editedReport?: string,
 ): Promise<void> {
   // Cancel any previous run for this window before starting a new one.
   reportAbortControllers.get(windowId)?.abort(new DOMException("Superseded by a new report", "AbortError"));
@@ -614,11 +630,13 @@ async function runReport(
     // This event page can be suspended between runs, dropping the in-memory conversation. When that
     // happens the popup still holds the report text, so rebuild a session from it rather than silently
     // restarting a full agentic search — which would ignore the report the user asked us to refine.
-    const existing =
-      reportSessions.get(windowId) ??
-      (continueConversation && currentReport?.trim()
+    const stored = reportSessions.get(windowId);
+    // A rebuilt session already ends with the displayed (edited) text; a stored one learns about the edit.
+    const existing = stored
+      ? withEditedReport(stored, editedReport)
+      : continueConversation && currentReport?.trim()
         ? await rebuildSessionFromReport(request, currentReport)
-        : undefined);
+        : undefined;
     let session: Awaited<ReturnType<typeof generateReport>>;
     if (continueConversation && existing) {
       // "Refine without search" rewrites the existing report via a plain chat (no tools); the normal
@@ -631,7 +649,7 @@ async function runReport(
     }
     // Persist the conversation so the next refinement continues it.
     reportSessions.set(windowId, { messages: session.messages, scope: session.scope });
-    postReportResult(windowId, { report: session.report });
+    postReportResult(windowId, { report: session.report, files: session.files });
   } catch (e) {
     if ((e as Error).name === "AbortError") {
       postReportResult(windowId, { error: "Report generation was cancelled." });
@@ -652,7 +670,7 @@ async function runReport(
  * (potentially minutes-long) run risks it being torn down mid-generation ("Actor 'Conduits'
  * destroyed…"), which would hang the popup; this decouples the result from that channel's lifetime.
  */
-function postReportResult(windowId: number, payload: { report?: string; error?: string }): void {
+function postReportResult(windowId: number, payload: { report?: string; files?: ReportFile[]; error?: string }): void {
   void browser.runtime.sendMessage({ type: "report-result", windowId, ...payload }).catch(() => {});
 }
 
@@ -681,12 +699,9 @@ if (!browser.action) {
 }
 
 // ── Runtime messages (options page + report window) ────────────────────────────
-type ReportFolderPayload = { accountId: string; path: string } | null;
-
 type RuntimeRequestMessage =
   | { type: "get-folder-paths"; accountId?: string }
   | { type: "get-accounts" }
-  | { type: "get-active-folder" }
   | {
       type: "generate-report";
       windowId: number;
@@ -695,6 +710,8 @@ type RuntimeRequestMessage =
       noSearch?: boolean;
       /** The report currently shown in the popup, used to rebuild a session lost to a suspend. */
       currentReport?: string;
+      /** Set when the user edited the report since the model wrote it: the version to refine. */
+      editedReport?: string;
     }
   | { type: "cancel-report"; windowId: number }
   | { type: "reset-report"; windowId: number }
@@ -713,7 +730,6 @@ function isRuntimeRequestMessage(value: unknown): value is RuntimeRequestMessage
   return (
     type === "get-folder-paths" ||
     type === "get-accounts" ||
-    type === "get-active-folder" ||
     type === "generate-report" ||
     type === "cancel-report" ||
     type === "reset-report" ||
@@ -763,11 +779,6 @@ browser.runtime.onMessage.addListener((message: unknown) => {
     case "get-accounts":
       return listAccountInfos();
 
-    case "get-active-folder":
-      return getActiveMailFolder().then((folder): { folder: ReportFolderPayload } => ({
-        folder: folder?.accountId && folder?.path ? { accountId: folder.accountId, path: folder.path } : null,
-      }));
-
     case "generate-report":
       // Run detached and ack immediately; the outcome is delivered later via a `report-result`
       // message (see postReportResult) so the popup never awaits a long-lived request channel.
@@ -777,6 +788,7 @@ browser.runtime.onMessage.addListener((message: unknown) => {
         message.continueConversation ?? false,
         message.noSearch ?? false,
         message.currentReport,
+        message.editedReport,
       );
       return Promise.resolve({ ok: true });
 
@@ -829,7 +841,7 @@ browser.runtime.onMessage.addListener((message: unknown) => {
       return Promise.resolve({ ok: true });
 
     case "open-workflow-report":
-      return openReportWindow(message.index).then(() => ({ ok: true }));
+      return openReportWindow({ workflowReport: message.index }).then(() => ({ ok: true }));
 
     default:
       return false;

@@ -9,7 +9,9 @@ import {
 import type { AgenticProgress } from "./llmConnection";
 import { getPluginOptions } from "./optionsParams";
 import { rememberPopupSize } from "./popupSize";
-import { copyReportText, downloadReport, handleCitationClick } from "./reportExport";
+import { ReportEditor } from "./reportEditor";
+import { copyReportText, downloadReport, handleCitationClick, renderReportFiles } from "./reportExport";
+import { mergeReportFiles, type ReportFile } from "./reportFiles";
 import type { ReportRequest } from "./reportGeneration";
 import { renderReportHtml, stripCitations } from "./reportMarkdown";
 import { deletePrompt, getSavedPrompts, savePrompt } from "./reportPrompts";
@@ -35,6 +37,11 @@ let historyIndex = -1;
 // Whether a report already exists in this window. When true, "Create" refines by continuing
 // the existing agent conversation; "New report" clears it to start fresh.
 let hasReport = false;
+// The last report text the model produced; a differing current text means the user edited it, and the
+// next refinement sends the edited version.
+let lastModelReport = "";
+// Files the model created in this window's runs (latest version per name), saved only on click.
+let reportFiles: ReportFile[] = [];
 
 // The folder a single-folder search targets. Defaults to the folder that was open when the
 // window was launched, but the user can pick another via the folder picker.
@@ -81,6 +88,9 @@ const versionNav = document.querySelector<HTMLElement>("#version-nav");
 const versionLabel = document.querySelector<HTMLSpanElement>("#version-label");
 const prevVersionBtn = getButtonElement("#prev-version");
 const nextVersionBtn = getButtonElement("#next-version");
+const editBtn = getButtonElement("#edit-btn");
+const filesEl = document.querySelector<HTMLElement>("#report-files");
+const editor = outputArea ? new ReportEditor(outputArea, editBtn, () => currentReportText, onEdited) : null;
 
 init().catch((e) => console.error("REPORT-WINDOW: initialization failed", e));
 
@@ -157,6 +167,7 @@ async function init(): Promise<void> {
       windowId?: number;
       progress?: AgenticProgress;
       report?: string;
+      files?: ReportFile[];
       error?: string;
     };
     if (msg?.windowId !== windowId) return;
@@ -198,12 +209,14 @@ async function preloadWorkflowReport(): Promise<boolean> {
     if (selectedFolderNameEl) selectedFolderNameEl.textContent = request.folder.path;
   }
   showNewReport(entry.report);
+  lastModelReport = entry.report;
+  showFiles(entry.files ?? []);
   document.title = `${entry.title} — ${document.title}`;
   return true;
 }
 
 /** Handle the finished report (or error/cancellation) pushed by the background. */
-function onReportResult(result: { report?: string; error?: string }): void {
+function onReportResult(result: { report?: string; files?: ReportFile[]; error?: string }): void {
   // Ignore stray or duplicate results that arrive when we are not generating.
   if (!busy) return;
   setBusy(false);
@@ -219,6 +232,8 @@ function onReportResult(result: { report?: string; error?: string }): void {
     return;
   }
   showNewReport(report);
+  lastModelReport = report;
+  showFiles(mergeReportFiles(reportFiles, result.files ?? []));
   setStatus("Report ready. Type a follow-up and click Create to refine it, or start a new report.");
 }
 
@@ -551,6 +566,7 @@ async function onCreate(): Promise<void> {
     setStatus("Please enter a report request first.");
     return;
   }
+  editor?.finish();
 
   if (noAccountSelected()) {
     setStatus("The accounts this report searched are no longer available. Choose which accounts to search.");
@@ -595,6 +611,7 @@ async function onCreate(): Promise<void> {
       continueConversation,
       noSearch,
       currentReport: continueConversation ? currentReportText : undefined,
+      editedReport: continueConversation && currentReportText !== lastModelReport ? currentReportText : undefined,
     })
     .catch((e: unknown) => {
       // The message failed to even reach the background; surface it and leave the busy state.
@@ -610,6 +627,8 @@ async function onNewReport(): Promise<void> {
   hasReport = false;
   newReportBtn.hidden = true;
   clearReport();
+  lastModelReport = "";
+  showFiles([]);
   if (promptInput) promptInput.value = "";
   // No report text yet again: hide and clear the "refine without search" option.
   noSearchInput.checked = false;
@@ -640,6 +659,7 @@ function pushReportVersion(text: string): void {
 /** Show the report version at `index`, updating the rendered output and the version navigation. */
 function showVersion(index: number): void {
   if (index < 0 || index >= reportHistory.length) return;
+  editor?.finish();
   historyIndex = index;
   currentReportText = reportHistory[index];
   if (outputArea) outputArea.replaceChildren(renderReportHtml(currentReportText));
@@ -651,12 +671,14 @@ function updateVersionNav(): void {
   const count = reportHistory.length;
   if (versionNav) versionNav.hidden = count <= 1;
   if (versionLabel) versionLabel.textContent = count ? `${historyIndex + 1} / ${count}` : "";
+  editBtn.disabled = count === 0;
   prevVersionBtn.disabled = historyIndex <= 0;
   nextVersionBtn.disabled = historyIndex >= count - 1;
 }
 
 /** Clear the report history and raw text, restoring the placeholder. */
 function clearReport(): void {
+  editor?.cancel();
   reportHistory = [];
   historyIndex = -1;
   currentReportText = "";
@@ -668,6 +690,23 @@ function clearReport(): void {
   outputArea.replaceChildren(placeholder);
 }
 
+/** Keep an in-place edit as the shown version's text; the next refinement sends it to the model. */
+function onEdited(text: string): void {
+  const changed = text !== currentReportText;
+  currentReportText = text;
+  if (historyIndex >= 0) reportHistory[historyIndex] = text;
+  outputArea?.replaceChildren(renderReportHtml(text));
+  if (changed) setStatus("Edits kept. Copy and Save use them, and a refinement builds on your version.");
+}
+
+/** Show the files the model created (Save buttons), or hide the row when there are none. */
+function showFiles(files: ReportFile[]): void {
+  reportFiles = files;
+  if (!filesEl) return;
+  filesEl.hidden = files.length === 0;
+  filesEl.replaceChildren(...(files.length ? [renderReportFiles(files, setStatus)] : []));
+}
+
 /** Open or reply to the email behind a clicked citation chip. */
 async function onReportOutputClick(event: MouseEvent): Promise<void> {
   const status = await handleCitationClick(event);
@@ -676,6 +715,7 @@ async function onReportOutputClick(event: MouseEvent): Promise<void> {
 
 /** Download the current report as a text or markdown file. */
 function saveReport(extension: "txt" | "md"): void {
+  editor?.finish();
   if (!stripCitations(currentReportText)) {
     setStatus("Nothing to save yet.");
     return;
@@ -685,6 +725,7 @@ function saveReport(extension: "txt" | "md"): void {
 }
 
 async function onCopy(): Promise<void> {
+  editor?.finish();
   if (!stripCitations(currentReportText)) {
     setStatus("Nothing to copy yet.");
     return;

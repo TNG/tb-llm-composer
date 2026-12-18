@@ -1,3 +1,4 @@
+import { REPORT_FILES_FOLDER, type ReportFile, saveReportFiles } from "./reportFiles";
 import { stripCitations } from "./reportMarkdown";
 import { localDateYmd } from "./utils";
 
@@ -56,4 +57,39 @@ export async function handleCitationClick(event: Event): Promise<string | undefi
     .catch((e: unknown) => ({ error: (e as Error).message }))) as { ok?: true; error?: string } | undefined;
   if (response?.error) return response.error;
   return reply ? "Opened a reply to the cited email." : "Opened the cited email.";
+}
+
+/**
+ * The "Files" row for files a report created: a Save button per file plus Save all. Saving happens only
+ * on these clicks; `onStatus` reports the outcome.
+ */
+export function renderReportFiles(files: ReportFile[], onStatus: (text: string) => void): HTMLElement {
+  const row = document.createElement("div");
+  row.className = "report-files";
+  const label = document.createElement("span");
+  label.textContent = "Files:";
+  label.title = `Saved into ${REPORT_FILES_FOLDER}/<date>/ in your download folder`;
+  row.appendChild(label);
+  const save = async (selected: ReportFile[]) => {
+    try {
+      await saveReportFiles(selected);
+      onStatus(`Saved ${selected.map((f) => f.name).join(", ")} to ${REPORT_FILES_FOLDER}/ in your download folder.`);
+    } catch (e) {
+      onStatus(`Could not save: ${(e as Error).message}`);
+    }
+  };
+  for (const file of files) {
+    row.appendChild(fileButton(file.name, `Save ${file.name} (${file.content.length} characters)`, () => save([file])));
+  }
+  if (files.length > 1) row.appendChild(fileButton("Save all", "Save every file", () => save(files)));
+  return row;
+}
+
+function fileButton(text: string, title: string, onClick: () => void): HTMLButtonElement {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.textContent = text;
+  button.title = title;
+  button.addEventListener("click", onClick);
+  return button;
 }

@@ -87,7 +87,7 @@ describe("workflow runs", () => {
     resolveFolderPathMock.mockImplementation(async (path: string, accountId: string) =>
       path === "/Gone" ? null : { accountId, path, name: path },
     );
-    generateReportMock.mockResolvedValue({ report: "- todo", messages: [], scope: {} });
+    generateReportMock.mockResolvedValue({ report: "- todo", files: [], messages: [], scope: {} });
   });
 
   afterAll(() => {

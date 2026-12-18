@@ -1,4 +1,9 @@
-import type { LlmApiRequestBody, LlmApiRequestMessage, LlmTextCompletionResponse } from "./llmConnection";
+import type {
+  LlmApiRequestBody,
+  LlmApiRequestMessage,
+  LlmContentPart,
+  LlmTextCompletionResponse,
+} from "./llmConnection";
 import { timedNotification } from "./notifications";
 import type { Options } from "./optionsParams";
 
@@ -75,11 +80,29 @@ function redactOptions(options: Options): Record<string, unknown> {
   return snapshot;
 }
 
+/** A content part for the trace: embedded file data is replaced by its size. */
+function serialisePart(part: LlmContentPart): unknown {
+  switch (part.type) {
+    case "text":
+      return { type: "text", text: clamp(part.text) };
+    case "image_url":
+      return { type: "image_url", dataChars: part.image_url.url.length };
+    case "file":
+      return { type: "file", filename: part.file.filename, dataChars: part.file.file_data.length };
+  }
+}
+
+function contentLength(content: LlmApiRequestMessage["content"]): number {
+  if (typeof content === "string") return content.length;
+  return (content ?? []).reduce((sum, part) => sum + JSON.stringify(part).length, 0);
+}
+
 function serialiseMessage(message: LlmApiRequestMessage): Record<string, unknown> {
+  const { content } = message;
   return {
     role: message.role,
-    chars: message.content?.length ?? 0,
-    content: message.content === null ? null : clamp(message.content),
+    chars: contentLength(content),
+    content: content === null ? null : typeof content === "string" ? clamp(content) : content.map(serialisePart),
     ...(message.tool_calls ? { tool_calls: message.tool_calls } : {}),
     ...(message.tool_call_id ? { tool_call_id: message.tool_call_id } : {}),
     ...(message.name ? { name: message.name } : {}),
@@ -157,7 +180,7 @@ export class ReportTrace {
       url,
       bodyChars,
       conversationMessages: messages.length,
-      conversationChars: messages.reduce((sum, m) => sum + (m.content?.length ?? 0), 0),
+      conversationChars: messages.reduce((sum, m) => sum + contentLength(m.content), 0),
       appendedMessages: appended.map(serialiseMessage),
       tools: body.tools?.map((tool) => tool.function.name) ?? [],
       params,

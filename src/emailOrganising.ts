@@ -371,18 +371,13 @@ function collectPaths(folders: browser.folders.MailFolder[], out: Set<string>) {
 }
 
 /**
- * Return the active mail tab's displayed folder across normal mail windows. Unlike a
- * `currentWindow` query this ignores extension popup windows, so it keeps working when the
- * caller was triggered from the action popup or a report window.
+ * Return the displayed folder of the active mail tab in `windowId` — the window the action was started
+ * from — falling back to the active mail tab of any normal mail window. Unlike a `currentWindow` query
+ * this ignores extension popup windows, so it keeps working when triggered from a popup.
  */
-export async function getActiveMailFolder(): Promise<browser.folders.MailFolder | undefined> {
-  const mailTabs = await browser.mailTabs.query({ active: true });
-  for (const mailTab of mailTabs) {
-    if (mailTab.displayedFolder) {
-      return mailTab.displayedFolder;
-    }
-  }
-  return undefined;
+export async function getActiveMailFolder(windowId?: number): Promise<browser.folders.MailFolder | undefined> {
+  const mailTabs = (await browser.mailTabs.query({ active: true })).filter((mailTab) => mailTab.displayedFolder);
+  return (mailTabs.find((mailTab) => mailTab.windowId === windowId) ?? mailTabs[0])?.displayedFolder;
 }
 
 function isIncorrectMessagesListArgumentError(error: unknown): boolean {
@@ -644,7 +639,7 @@ function matchPreFilters(
 /**
  * Move pre-filter matches to their rule's target folder right away. Used by the non-confirming path
  * only; when the user has opted into confirming moves, the matches go into the plan instead (see
- * {@link planOrganiseCurrentFolder}) so nothing moves before they click OK.
+ * {@link planOrganiseFolder}) so nothing moves before they click OK.
  */
 async function applyPreFilterMoves(
   matches: PreFilterMatch[],
@@ -706,15 +701,16 @@ async function applyPreFilterMoves(
 }
 
 /**
- * Classify and move the displayed folder's messages automatically, one chunk at a time so already-
- * classified emails move immediately (durable if the run is aborted mid-way). Shows a summary
- * notification. Used when the user has NOT opted into confirming moves.
+ * Classify and move `sourceFolder`'s messages automatically, one chunk at a time so already-classified
+ * emails move immediately (durable if the run is aborted mid-way). Shows a summary notification. Used
+ * when the user has NOT opted into confirming moves.
  */
-export async function organiseCurrentFolder(
+export async function organiseFolder(
+  sourceFolder: browser.folders.MailFolder | undefined,
   abortSignal: AbortSignal,
   onProgress?: (percent: number) => void | Promise<void>,
 ): Promise<OrganiseResult> {
-  const prepared = await prepareOrganise(await getActiveMailFolder());
+  const prepared = await prepareOrganise(sourceFolder);
   if (!prepared) {
     return { moved: 0, keptInPlace: 0, errors: 0, aborted: false };
   }
@@ -795,20 +791,9 @@ export async function organiseCurrentFolder(
 }
 
 /**
- * Classify the displayed folder's messages WITHOUT moving anything, returning a plan the user confirms
- * (and edits) in the popup before any move happens. Used when the user has opted into confirming moves.
- * Returns null when there is nothing to organise.
- */
-export async function planOrganiseCurrentFolder(
-  abortSignal: AbortSignal,
-  onProgress?: (percent: number) => void | Promise<void>,
-): Promise<OrganisePlan | null> {
-  return planOrganiseFolder(await getActiveMailFolder(), abortSignal, onProgress);
-}
-
-/**
- * Classify `sourceFolder`'s messages without moving anything (see {@link planOrganiseCurrentFolder}).
- * `quiet` suppresses the "folder is empty" notification, for callers that summarise runs themselves.
+ * Classify `sourceFolder`'s messages WITHOUT moving anything, returning a plan the user confirms (and
+ * edits) in the popup before any move happens. Used when the user has opted into confirming moves.
+ * Returns null when there is nothing to organise. `quiet` suppresses the "folder is empty" notification, for callers that summarise runs themselves.
  */
 export async function planOrganiseFolder(
   sourceFolder: browser.folders.MailFolder | undefined,

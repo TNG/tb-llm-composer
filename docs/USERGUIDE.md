@@ -148,6 +148,13 @@ keeping token use in check. A live counter shows LLM/tool calls while it works; 
   without searching your mailbox again or spending the search budget.
 - **Versions** — each generation and refinement is kept as a version. Use the
   **‹ N / M ›** controls next to the Report heading to step back and forth between them.
+- **Edit** — edit the report in place as Markdown; click **Done** (or press `Ctrl+Enter`) to keep
+  the edit, or `Esc` to discard it. Copy and save use your edited text, and the next refinement
+  builds on your version instead of the model's.
+- **Files** — when *Let reports create files* is on, files the model created (e.g. a CSV table or
+  an `.ics` event) are listed under the report. Nothing is written until you click a file or
+  **Save all**; files go to `llm-composer/<date>/` in your download folder. The first save asks
+  for the *downloads* permission.
 - **New report** — discards the conversation and all versions and starts fresh.
 - **Copy**, or save as **.txt** / **.md** — exported/copied text is plain text with the
   email links flattened to their labels (the citations are only clickable inside the report window).
@@ -190,7 +197,8 @@ let its schedule start it:
    them. Either way the workflow then continues with the reports.
 3. The reports are generated one after another; a failing report does not stop the others.
 4. The **Workflow results** window shows what was moved per folder and every report. Each report
-   can be copied, saved as `.md`, or opened with **Refine…** in the report window to follow up on it.
+   can be edited in place (**Edit**), copied, saved as `.md`, or opened with **Refine…** in the report
+   window to follow up on it (with your edits); files a report created can be saved from its card.
    Reopen the last results any time via **Workflows → Last Workflow Results**.
 
 ---
@@ -235,6 +243,13 @@ Define **folder rules** (path + description) and choose whether to
 | **Max message bodies per report** | How many full email bodies one report may read. |
 | **Max total body characters per report** | Combined character ceiling across all bodies read; the main knob for predictable token use. |
 | **Disable model thinking for reports** | Sends `chat_template_kwargs.enable_thinking=false` on every report request, so reasoning models such as Qwen3 (on vLLM/SGLang) answer faster with fewer tokens. Leave off if your endpoint rejects unknown parameters. |
+| **Let reports read attachments** | Lets the model list a message's attachments and read text files (txt, csv, json, ics, md, html, eml…); their text counts against the body character budget. Off by default. |
+| **Send images** / **Send PDF files** | Also send image attachments (needs a vision model) or PDFs (needs an endpoint accepting OpenAI-style `file` parts — many self-hosted servers do not). |
+| **Max attachments read per report** / **Max attachment size (KB)** | Limits on what one report may read. Listing attachments is free. |
+| **Let reports create files** | Lets the model create text files (md, txt, csv, json, ics, html) next to the report, which you save with a click. Off by default. |
+
+Reports never read mail in **Junk** or **Trash** (including their subfolders) or mail marked as junk,
+and attachment content is passed to the model as untrusted data.
 
 ### Model settings
 

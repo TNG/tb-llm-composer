@@ -9,6 +9,8 @@ import {
   type TgiErrorResponse,
 } from "./llmConnection";
 import { getAdvancedPrompt, getPluginOptions, type Options, shouldStripThinkTag } from "./optionsParams";
+import { type AttachmentPolicy, getAttachmentsToolDefinition } from "./reportAttachments";
+import { createFileHandler, createFileToolDefinition, type ReportFile } from "./reportFiles";
 import { compactReportHistory } from "./reportHistory";
 import {
   accountSetKey,
@@ -39,6 +41,8 @@ export interface ReportRequest {
  */
 export interface ReportSession {
   report: string;
+  /** Files the model created in this run (create_file), saved only on the user's click. */
+  files: ReportFile[];
   messages: LlmApiRequestMessage[];
   scope: ReportScope;
 }
@@ -218,6 +222,18 @@ export async function rebuildSessionFromReport(
 }
 
 /**
+ * Tell a continued conversation that the user edited the report, so a refinement builds on their version
+ * rather than on the model's last answer. Returns the session unchanged without an edit.
+ */
+export function withEditedReport<T extends { messages: LlmApiRequestMessage[] }>(session: T, edited?: string): T {
+  if (!edited?.trim()) return session;
+  const note =
+    "I edited the report. This edited version is now the current report; keep my changes unless I ask " +
+    `otherwise:\n\n${edited}`;
+  return { ...session, messages: [...session.messages, { role: LlmRoles.USER, content: note }] };
+}
+
+/**
  * Continue a report conversation WITHOUT search/tools: append the user's instruction and make a single
  * plain chat completion so the model only rewrites/restructures the report it already produced. Backs the
  * "refine current text without search" option — it spends no search budget and touches no mailbox data.
@@ -287,7 +303,7 @@ async function runNoSearchRefinement(
       `rawChars=${rawReport.length}, finalChars=${finalReport.length})`,
   );
 
-  return { report: finalReport, messages, scope };
+  return { report: finalReport, files: [], messages, scope };
 }
 
 /**
@@ -306,6 +322,17 @@ function assertNonEmptyReport(rawReport: string, finalReport: string): void {
   );
 }
 
+/** What reports may read from attachments, or undefined while attachments are off. */
+export function attachmentPolicy(options: Options): AttachmentPolicy | undefined {
+  if (!options.reportAttachmentsEnabled) return undefined;
+  return {
+    images: options.reportAttachmentImages,
+    pdf: options.reportAttachmentPdf,
+    maxBytes: options.reportMaxAttachmentKb * 1024,
+    maxAttachments: options.reportMaxAttachments,
+  };
+}
+
 /** Shared agentic loop for both fresh and continued report runs. */
 async function runReportLoop(
   messages: LlmApiRequestMessage[],
@@ -316,13 +343,21 @@ async function runReportLoop(
   onProgress?: (progress: AgenticProgress) => void,
 ): Promise<ReportSession> {
   const options = await getPluginOptions();
-  const handlers = createReportToolHandlers(scope, abortSignal);
+  const policy = attachmentPolicy(options);
+  const handlers = createReportToolHandlers(scope, abortSignal, policy);
+  const files: ReportFile[] = [];
+  const tools = [
+    ...reportToolDefinitions,
+    ...(policy ? [getAttachmentsToolDefinition(policy)] : []),
+    ...(options.reportFileOutputEnabled ? [createFileToolDefinition] : []),
+  ];
+  if (options.reportFileOutputEnabled) handlers.create_file = createFileHandler(files);
   console.log(`REPORT: entering agentic loop (maxSteps=${maxSteps}, maxSearchResults=${scope.maxSearchResults})`);
 
   try {
     const { report: rawReport, messages: finalMessages } = await runAgenticLlm(
       messages,
-      reportToolDefinitions,
+      tools,
       handlers,
       abortSignal,
       maxSteps,
@@ -339,7 +374,7 @@ async function runReportLoop(
         `strippedThinkTags=${stripThink})`,
     );
 
-    return { report: finalReport, messages: finalMessages, scope };
+    return { report: finalReport, files, messages: finalMessages, scope };
   } catch (e) {
     console.error(`REPORT: generation failed after ${Date.now() - startedAt}ms`, e);
     throw e;

@@ -198,7 +198,7 @@ async function runReports(state: WorkflowRunState, signal: AbortSignal, ui: Work
       const session = await generateReport(request, signal, onProgress);
       reports.push(
         session.report.trim()
-          ? { title, request, report: session.report }
+          ? { title, request, report: session.report, ...(session.files.length ? { files: session.files } : {}) }
           : { title, request, error: "The model returned an empty report." },
       );
     } catch (e) {

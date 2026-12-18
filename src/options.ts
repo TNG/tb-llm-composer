@@ -115,6 +115,14 @@ for (const { id, key } of PROMPT_FIELDS) {
   document.querySelector(`[data-reset-prompt="${id}"]`)?.addEventListener("click", () => resetPrompt(id, key));
 }
 document.querySelector("#use_last_mails")?.addEventListener("change", updateUseLastMails);
+/** The checkboxes enabling report tools (attachments, output files) and the options they set. */
+const REPORT_TOOL_CHECKBOXES = [
+  ["report_attachments_enabled", "reportAttachmentsEnabled"],
+  ["report_attachment_images", "reportAttachmentImages"],
+  ["report_attachment_pdf", "reportAttachmentPdf"],
+  ["report_file_output_enabled", "reportFileOutputEnabled"],
+] as const;
+
 document.querySelector("#recent_mails_count")?.addEventListener("change", updateRecentMailsCount);
 document.querySelector("#strip_think_tag")?.addEventListener("change", updateStripThinkTag);
 for (const { feature, input } of stripThinkCheckboxes()) {
@@ -130,6 +138,15 @@ document.querySelector("#report_max_total_body_chars")?.addEventListener("change
 document.querySelector("#confirm_moves")?.addEventListener("change", updateConfirmMovesBeforeApplying);
 document.querySelector("#report_disable_thinking")?.addEventListener("change", updateReportDisableThinking);
 document.querySelector("#report_include_local_folders")?.addEventListener("change", updateReportIncludeLocalFolders);
+for (const [id, key] of REPORT_TOOL_CHECKBOXES) {
+  document.querySelector(`#${id}`)?.addEventListener("change", (event) => updateBooleanOption(event, key));
+}
+document
+  .querySelector("#report_max_attachments")
+  ?.addEventListener("change", (event) => updatePositiveIntOption(event, "reportMaxAttachments"));
+document
+  .querySelector("#report_max_attachment_kb")
+  ?.addEventListener("change", (event) => updatePositiveIntOption(event, "reportMaxAttachmentKb"));
 document.querySelector("#add-folder-rule-btn")?.addEventListener("click", addFolderRuleRow);
 document.querySelector("#add-prefilter-rule-btn")?.addEventListener("click", addPreFilterRuleRow);
 document.querySelector("#refresh-folder-paths-btn")?.addEventListener("click", refreshFolderPaths);
@@ -466,6 +483,13 @@ async function updateReportIncludeLocalFolders(event: Event) {
   });
 }
 
+async function updateBooleanOption(event: Event, key: (typeof REPORT_TOOL_CHECKBOXES)[number][1]) {
+  const input = event.target as HTMLInputElement;
+  await updateStoredOptions((options) => {
+    options[key] = input.checked;
+  });
+}
+
 async function updateConfirmMovesBeforeApplying(event: Event) {
   const input = event.target as HTMLInputElement;
   await updateStoredOptions((options) => {
@@ -617,7 +641,9 @@ async function updatePositiveIntOption(
     | "reportMaxSearchResults"
     | "reportMaxSteps"
     | "reportMaxMessageBodies"
-    | "reportMaxTotalBodyChars",
+    | "reportMaxTotalBodyChars"
+    | "reportMaxAttachments"
+    | "reportMaxAttachmentKb",
 ) {
   const input = event.target as HTMLInputElement;
   const value = input.valueAsNumber;
@@ -678,6 +704,9 @@ export async function restoreOptions(): Promise<void> {
   getInputElement("#report_max_total_body_chars").value = `${options.reportMaxTotalBodyChars}`;
   getInputElement("#report_disable_thinking").checked = options.reportDisableThinking;
   getInputElement("#report_include_local_folders").checked = options.reportIncludeLocalFolders;
+  for (const [id, key] of REPORT_TOOL_CHECKBOXES) getInputElement(`#${id}`).checked = options[key];
+  getInputElement("#report_max_attachments").value = `${options.reportMaxAttachments}`;
+  getInputElement("#report_max_attachment_kb").value = `${options.reportMaxAttachmentKb}`;
   for (const [feature, ui] of featureEndpointUis) {
     await renderFeatureEndpoint(ui, { ...emptyOverride(), ...options.featureEndpoints?.[feature] });
   }

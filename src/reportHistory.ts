@@ -1,4 +1,4 @@
-import { type LlmApiRequestMessage, LlmRoles } from "./llmConnection";
+import { contentChars, type LlmApiRequestMessage, LlmRoles, TOOL_PARTS_PREAMBLE } from "./llmConnection";
 
 /**
  * Shrinking of old tool results in a report conversation.
@@ -32,7 +32,7 @@ interface MetadataEntry {
  * eligible is compacted in one go, so the prompt prefix then stays stable (cacheable) for a while.
  */
 export function compactReportHistory(conversation: LlmApiRequestMessage[]): void {
-  const totalChars = conversation.reduce((sum, m) => sum + (m.content?.length ?? 0), 0);
+  const totalChars = conversation.reduce((sum, m) => sum + contentChars(m.content), 0);
   if (totalChars < COMPACT_THRESHOLD_CHARS) return;
 
   let laterAssistantTurns = 0;
@@ -43,9 +43,10 @@ export function compactReportHistory(conversation: LlmApiRequestMessage[]): void
       laterAssistantTurns++;
       continue;
     }
-    const stub = compactToolResult(message, laterAssistantTurns);
+    const stub =
+      compactAttachmentParts(message, laterAssistantTurns) ?? compactToolResult(message, laterAssistantTurns);
     if (stub !== null) {
-      savedChars += (message.content?.length ?? 0) - stub.length;
+      savedChars += contentChars(message.content) - stub.length;
       conversation[i] = { ...message, content: stub };
     }
   }
@@ -54,10 +55,30 @@ export function compactReportHistory(conversation: LlmApiRequestMessage[]): void
   }
 }
 
+/** The stub replacing an old user message of attachment files (see ToolResultWithParts), else null. */
+function compactAttachmentParts(message: LlmApiRequestMessage, age: number): string | null {
+  if (message.role !== LlmRoles.USER || !Array.isArray(message.content) || age < BODY_RESULT_MAX_AGE) return null;
+  const first = message.content[0];
+  if (first?.type !== "text" || first.text !== TOOL_PARTS_PREAMBLE) return null;
+  return (
+    "Attachment files from an earlier step, removed to save context. Call get_attachments again with the " +
+    "same arguments to see them (usually served instantly from cache)."
+  );
+}
+
 /** The stub replacing one tool result, or null when it should stay as is. */
 function compactToolResult(message: LlmApiRequestMessage, age: number): string | null {
   const content = message.content;
-  if (message.role !== LlmRoles.TOOL || !content || content.length < MIN_COMPACTABLE_CHARS) return null;
+  if (message.role !== LlmRoles.TOOL || typeof content !== "string" || content.length < MIN_COMPACTABLE_CHARS) {
+    return null;
+  }
+  if (message.name === "get_attachments" && age >= BODY_RESULT_MAX_AGE) {
+    return JSON.stringify({
+      compacted:
+        "Attachment contents from an earlier step, removed to save context. Call get_attachments again with " +
+        "the same arguments to re-read them (usually served instantly from cache).",
+    });
+  }
   const isSearch = SEARCH_TOOLS.has(message.name ?? "");
   const isBodies = message.name === "get_messages";
   if (!(isSearch && age >= SEARCH_RESULT_MAX_AGE) && !(isBodies && age >= BODY_RESULT_MAX_AGE)) return null;

@@ -1,11 +1,11 @@
 {
   "name": "llm-thunderbird",
-  "version": "2.5.0",
+  "version": "3.0.0",
   "description": "A Thunderbird extension enabling LLM support while writing E-Mails",
   "main": "background.js",
   "engines": {
     "node": ">=26",
-    "pnpm": ">=12.3.0"
+    "pnpm": ">=12.29.0"
   },
   "scripts": {
     "start": "webpack --watch",
@@ -39,22 +39,22 @@
   ],
   "author": "TNG Technology Consulting GmbH",
   "devDependencies": {
-    "@biomejs/biome": "^2.6.9",
+    "@biomejs/biome": "^2.6.11",
     "@types/jsdom": "^30.0.0",
     "@types/thunderbird-webext-browser": "^127.0.0",
     "@vitest/browser": "^5.1.2",
     "@vitest/coverage-v8": "^5.1.2",
     "copy-webpack-plugin": "^14.0.0",
     "esbuild-loader": "^4.5.0",
-    "jsdom": "^31.0.1",
+    "jsdom": "^31.3.0",
     "run-script-os": "^1.1.6",
     "terser-webpack-plugin": "^5.6.1",
     "typescript": "^7.0.2",
-    "vite": "^8.3.8",
+    "vite": "^8.4.4",
     "vitest": "^5.1.2",
     "vitest-fetch-mock": "^0.4.5",
     "webpack": "^5.113.0",
-    "webpack-cli": "^7.3.1"
+    "webpack-cli": "^7.3.3"
   },
-  "packageManager": "pnpm@12.23.0"
+  "packageManager": "pnpm@12.29.0"
 }

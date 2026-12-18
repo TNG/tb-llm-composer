@@ -1,6 +1,6 @@
 {
   "manifest_version": 3,
-  "version": "2.3.0",
+  "version": "3.0.0",
   "author": "TNG Technology Consulting GmbH",
   "name": "LLM Composer (dev)",
   "description": "A Thunderbird extension enabling LLM support while writing E-Mails",
@@ -21,6 +21,7 @@
     "alarms",
     "messagesMove"
   ],
+  "optional_permissions": ["downloads"],
   "host_permissions": ["<all_urls>"],
   "icons": {
     "64": "icons/icon-64px.png",
