@@ -111,7 +111,7 @@ src/
 
   menu.ts                    Native menu entries for the compose_action (compose/summarize) and toolbar action (organise/report) menus + shortcut labels.
   retrieveSentContext.ts     Gets recent sent mail to a recipient (writing style context).
-  originalTabConversation.ts Caches reply quote per tab (with the identity it was opened as, and its HTML for HTML composers) in browser.storage.local.
+  originalTabConversation.ts Caches reply quote (or forwarded message) per tab (with the identity it was opened as, and its HTML for HTML composers) in browser.storage.local.
   emailHelpers.ts            MIME text extraction; first-recipient address helper.
   keepAlive.ts               Alarm-based keep-alive to prevent MV3 suspension during long LLM calls (~90s idle threshold).
   notifications.ts           timedNotification() + notifyOnError() wrapper.

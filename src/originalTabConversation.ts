@@ -84,7 +84,8 @@ export async function clearOriginalTabCache(): Promise<void> {
 export async function storeOriginalReplyText(tab: Tab): Promise<void> {
   if (tab.id) {
     const tabDetails = await browser.compose.getComposeDetails(tab.id);
-    if (tabDetails.type !== "reply") return;
+    // A forward's inline message is kept below the generated text just like a reply's quote.
+    if (tabDetails.type !== "reply" && tabDetails.type !== "forward") return;
 
     if (tabDetails.isPlainText) {
       if (tabDetails.plainTextBody) {

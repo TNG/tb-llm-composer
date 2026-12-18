@@ -3,7 +3,7 @@ import { type LlmApiRequestMessage, LlmRoles } from "./llmConnection";
 
 import { DEFAULT_OPTIONS, type Options } from "./optionsParams";
 import { SUMMARY_JSON_SCHEMA } from "./summary";
-import { stripHtml } from "./utils";
+import { getHtmlBodyContent, stripHtml } from "./utils";
 
 export const DEFAULT_PROMPT = "Schreib den Partnern, dass ich kündige, auf Deutsch.";
 const THIS_IS_THE_CONTENT = "This is what I want the content of my email to be:";
@@ -35,7 +35,7 @@ function getBodyContent(tabDetails: browser.compose.ComposeDetails): string {
   if (!tabDetails.isPlainText && tabDetails.body) {
     // Normalise to plain text so buildEmailPrompt can reliably strip
     // previousConversation (which is always stored as plain text).
-    return stripHtml(tabDetails.body);
+    return stripHtml(getHtmlBodyContent(tabDetails.body));
   }
   return "";
 }

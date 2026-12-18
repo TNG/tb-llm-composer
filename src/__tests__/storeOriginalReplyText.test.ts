@@ -58,6 +58,16 @@ describe("The storeOriginalReplyTextAndSummarize", () => {
     });
   });
 
+  test("stores a forward's inline message", async () => {
+    mockBrowser({ plainTextBody: "-------- Forwarded Message --------\nHi", composeDetailsType: "forward" });
+
+    await storeOriginalReplyText(testTab);
+
+    expect(await getOriginalTabConversationCacheContent()).toEqual({
+      [testTab.id as number]: { content: "-------- Forwarded Message --------\nHi", identityId: "MOCK_IDENTITY_ID" },
+    });
+  });
+
   test("removes leftover original tab conversation for the given id when composeDetails.type is not reply", async () => {
     mockBrowser({
       plainTextBody: "Previous Conversation",
