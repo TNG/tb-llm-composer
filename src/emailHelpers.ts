@@ -1,6 +1,6 @@
 import MessagePart = browser.messages.MessagePart;
 
-import { htmlToPlainText } from "./utils";
+import { escapeHtml, htmlToPlainText } from "./utils";
 
 const emailRegex = /<([^<>]+)>/;
 
@@ -72,6 +72,34 @@ export function replaceSignature(content: string, previous: string | undefined, 
   return withDelimiter.test(content)
     ? content.replace(withDelimiter, (_match, lineStart: string) => lineStart)
     : content.replace(previous, "");
+}
+
+/** An identity's signature as HTML (plain text signatures are escaped), or undefined when it has none. */
+export function getHtmlSignature(identity: browser.identities.MailIdentity): string | undefined {
+  const raw = identity.signature;
+  if (!raw?.trim()) return undefined;
+  return identity.signatureIsPlainText !== false ? escapeHtml(raw).replace(/\r?\n/g, "<br>") : raw;
+}
+
+/** A signature block as Thunderbird writes it into an HTML composer. */
+export function htmlSignatureBlock(signatureHtml: string): string {
+  return `<div class="moz-signature">-- <br>${signatureHtml}</div>`;
+}
+
+/**
+ * The HTML counterpart of {@link replaceSignature}: swap the composer's own signature block (Thunderbird's
+ * `.moz-signature`, outside any quoted or forwarded message) in `html` for `identity`'s signature, or drop
+ * it when the identity has none.
+ */
+export function replaceHtmlSignature(html: string, identity: browser.identities.MailIdentity): string {
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  const block = Array.from(doc.querySelectorAll(".moz-signature")).find(
+    (element) => !element.closest("blockquote, .moz-forward-container"),
+  );
+  if (!block) return html;
+  const signature = getHtmlSignature(identity);
+  block.outerHTML = signature ? htmlSignatureBlock(signature) : "";
+  return doc.body.innerHTML;
 }
 
 function escapeRegExp(text: string): string {

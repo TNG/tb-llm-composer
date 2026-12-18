@@ -1,8 +1,9 @@
+// @vitest-environment jsdom
 import {
   clearOriginalTabCache,
   getOriginalTabConversation,
   getOriginalTabConversationCacheContent,
-  getOriginalTabConversationForIdentity,
+  getOriginalTabQuoteForIdentity,
   storeOriginalReplyText,
   updateOriginalTabCache,
 } from "../originalTabConversation";
@@ -31,7 +32,7 @@ describe("The storeOriginalReplyTextAndSummarize", () => {
     });
     expect(await getOriginalTabConversationCacheContent()).toEqual({});
 
-    await storeOriginalReplyText(testTab);
+    await storeTestTab();
 
     expect(await getOriginalTabConversationCacheContent()).toEqual({});
   });
@@ -40,7 +41,7 @@ describe("The storeOriginalReplyTextAndSummarize", () => {
     mockBrowser({ composeDetailsType: "reply" });
     expect(await getOriginalTabConversationCacheContent()).toEqual({});
 
-    await storeOriginalReplyText(testTab);
+    await storeTestTab();
 
     expect(await getOriginalTabConversationCacheContent()).toEqual({});
   });
@@ -52,7 +53,7 @@ describe("The storeOriginalReplyTextAndSummarize", () => {
     });
     expect(await getOriginalTabConversationCacheContent()).toEqual({});
 
-    await storeOriginalReplyText(testTab);
+    await storeTestTab();
 
     expect(await getOriginalTabConversationCacheContent()).toEqual({
       [testTab.id as number]: { content: "Previous Conversation", identityId: "MOCK_IDENTITY_ID" },
@@ -62,7 +63,7 @@ describe("The storeOriginalReplyTextAndSummarize", () => {
   test("stores a forward's inline message", async () => {
     mockBrowser({ plainTextBody: "-------- Forwarded Message --------\nHi", composeDetailsType: "forward" });
 
-    await storeOriginalReplyText(testTab);
+    await storeTestTab();
 
     expect(await getOriginalTabConversationCacheContent()).toEqual({
       [testTab.id as number]: { content: "-------- Forwarded Message --------\nHi", identityId: "MOCK_IDENTITY_ID" },
@@ -76,7 +77,7 @@ describe("The storeOriginalReplyTextAndSummarize", () => {
     });
     (await getOriginalTabConversationCacheContent())[testTab.id as number] = { content: "Previous Conversation" };
 
-    await storeOriginalReplyText(testTab);
+    await storeTestTab();
 
     expect(await getOriginalTabConversationCacheContent()).toEqual({});
   });
@@ -88,7 +89,7 @@ describe("The storeOriginalReplyTextAndSummarize", () => {
     });
     expect(await getOriginalTabConversationCacheContent()).toEqual({});
 
-    await storeOriginalReplyText(testTab);
+    await storeTestTab();
 
     expect(await getOriginalTabConversationCacheContent()).toEqual({
       [testTab.id as number]: { content: "Previous Conversation", identityId: "MOCK_IDENTITY_ID" },
@@ -102,7 +103,7 @@ describe("The storeOriginalReplyTextAndSummarize", () => {
     mockBrowser({ plainTextBody, signature, composeDetailsType: "reply" });
     expect(await getOriginalTabConversationCacheContent()).toEqual({});
 
-    await storeOriginalReplyText(testTab);
+    await storeTestTab();
 
     expect(await getOriginalTabConversationCacheContent()).toEqual({
       [testTab.id as number]: { content: plainTextBodyNoLeadingNewLine, identityId: "MOCK_IDENTITY_ID" },
@@ -116,7 +117,7 @@ describe("The storeOriginalReplyTextAndSummarize", () => {
     mockBrowser({ plainTextBody, signature, composeDetailsType: "reply" });
     expect(await getOriginalTabConversationCacheContent()).toEqual({});
 
-    await storeOriginalReplyText(testTab);
+    await storeTestTab();
 
     expect(await getOriginalTabConversationCacheContent()).toEqual({
       [testTab.id as number]: { content: plainTextBodyNoLeadingNewLines, identityId: "MOCK_IDENTITY_ID" },
@@ -130,7 +131,7 @@ describe("The storeOriginalReplyTextAndSummarize", () => {
       composeDetailsType: "reply",
     });
 
-    await storeOriginalReplyText(testTab);
+    await storeTestTab();
 
     expect(await getOriginalTabConversationCacheContent()).toEqual({
       [testTab.id as number]: {
@@ -141,7 +142,7 @@ describe("The storeOriginalReplyTextAndSummarize", () => {
     expect(await getOriginalTabConversation(testTab.id as number)).toBe("Previous Conversation\nBye");
   });
 
-  describe("getOriginalTabConversationForIdentity", () => {
+  describe("getOriginalTabQuoteForIdentity", () => {
     const quote = (sig: string) => `-- 
 ${sig}
 
@@ -161,17 +162,64 @@ On Monday Bob wrote:
       });
       await updateOriginalTabCache(testTab.id as number, { content: quote("Old Sig"), identityId: "opened" });
 
-      expect(await getOriginalTabConversationForIdentity(testTab.id as number, current)).toBe(quote("New Sig"));
+      expect(await getOriginalTabQuoteForIdentity(testTab.id as number, current)).toEqual({
+        content: quote("New Sig"),
+      });
     });
 
     test("returns a quote cached without its identity unchanged", async () => {
       mockBrowser({ otherIdentities: [{ id: "opened", signature: "Old Sig" }] });
-      await browser.storage.local.set({ ORIGINAL_TAB_CONVERSATION: { [testTab.id as number]: quote("Old Sig") } });
+      await updateOriginalTabCache(testTab.id as number, { content: quote("Old Sig") });
 
-      expect(await getOriginalTabConversationForIdentity(testTab.id as number, current)).toBe(quote("Old Sig"));
+      expect(await getOriginalTabQuoteForIdentity(testTab.id as number, current)).toEqual({
+        content: quote("Old Sig"),
+      });
+    });
+
+    test("swaps the composer's own signature block in an HTML quote, not the quoted message's", async () => {
+      mockBrowser({});
+      const quoted = '<blockquote><div class="moz-signature">-- <br>Colleague Sig</div></blockquote>';
+      await updateOriginalTabCache(testTab.id as number, {
+        html: `<div class="moz-signature">-- <br><b>Old</b> Sig</div>${quoted}`,
+        identityId: "opened",
+      });
+
+      const swapped = await getOriginalTabQuoteForIdentity(
+        testTab.id as number,
+        {
+          id: "MOCK_IDENTITY_ID",
+          signature: "New <Sig>",
+          signatureIsPlainText: true,
+        } as browser.identities.MailIdentity,
+      );
+
+      expect(swapped?.html).toBe(`<div class="moz-signature">-- <br>New &lt;Sig&gt;</div>${quoted}`);
+      expect(swapped?.content).toBe("--\nNew <Sig>\n--\nColleague Sig");
+    });
+
+    test("drops the signature block of an HTML quote when the new identity has none", async () => {
+      mockBrowser({});
+      await updateOriginalTabCache(testTab.id as number, {
+        html: '<p>Hi</p><div class="moz-signature">-- <br>Old Sig</div>',
+        identityId: "opened",
+      });
+
+      const swapped = await getOriginalTabQuoteForIdentity(
+        testTab.id as number,
+        {
+          id: "MOCK_IDENTITY_ID",
+        } as browser.identities.MailIdentity,
+      );
+
+      expect(swapped?.html).toBe("<p>Hi</p>");
     });
   });
 });
+
+async function storeTestTab() {
+  const tabId = testTab.id as number;
+  await storeOriginalReplyText(tabId, await browser.compose.getComposeDetails(tabId));
+}
 
 const testTab: Tab = {
   id: 12312093,

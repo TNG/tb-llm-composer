@@ -85,8 +85,9 @@ browser.runtime.onStartup.addListener(() => void syncWorkflowSchedules(true));
 browser.runtime.onInstalled.addListener(() => void syncWorkflowSchedules(false));
 
 browser.tabs.onCreated.addListener(async (tab: Tab) => {
-  await storeOriginalReplyText(tab);
-  await enableSummarizeMenuEntryIfReply(tab);
+  if (!tab.id) return;
+  const tabDetails = await browser.compose.getComposeDetails(tab.id);
+  await Promise.all([storeOriginalReplyText(tab.id, tabDetails), enableSummarizeMenuEntryIfReply(tabDetails)]);
 });
 
 browser.tabs.onRemoved.addListener(deleteFromOriginalTabCache);

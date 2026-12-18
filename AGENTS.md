@@ -61,7 +61,8 @@ src/
 
   llmButtonClickHandling.ts  compose()/summarize()/cancel() flows; per-tab request state (AllRequestsStatus); think-tag stripping;
                              writes results via browser.compose.setComposeDetails — `body` (text converted to HTML) in an HTML
-                             composer, `plainTextBody` otherwise; Thunderbird silently ignores the other field.
+                             composer, `plainTextBody` otherwise; Thunderbird silently ignores the other field. getBodyTail()
+                             appends the cached quote (or the signature) below the generated text in the composer's format.
   llmConnection.ts           sendContentToLlm()/callLlmApi(); runAgenticLlm() tool-calling loop; fetch to LLM endpoint;
                              request/response + tool (LlmToolDefinition/LlmToolHandler) types; abort + timeout.
   summary.ts                 Pure summary types + parseSummaryResponse() (JSON {summary, openPoints[single|multi|text]}, plain-text fallback)
@@ -111,11 +112,11 @@ src/
 
   menu.ts                    Native menu entries for the compose_action (compose/summarize) and toolbar action (organise/report) menus + shortcut labels.
   retrieveSentContext.ts     Gets recent sent mail to a recipient (writing style context).
-  originalTabConversation.ts Caches reply quote (or forwarded message) per tab (with the identity it was opened as, and its HTML for HTML composers) in browser.storage.local.
-  emailHelpers.ts            MIME text extraction; first-recipient address helper.
+  originalTabConversation.ts Caches a reply's quote (or forwarded message) in the composer's format (text, or <body> HTML) with the identity it was opened as, one browser.storage.local key per tab; getOriginalTabQuoteForIdentity() swaps the signature after a From change.
+  emailHelpers.ts            MIME text extraction; first-recipient address helper; signatures as text/HTML and swapping them (replaceHtmlSignature targets Thunderbird's .moz-signature via DOMParser).
   keepAlive.ts               Alarm-based keep-alive to prevent MV3 suspension during long LLM calls (~90s idle threshold).
   notifications.ts           timedNotification() + notifyOnError() wrapper.
-  utils.ts                   stripHtml(), plainTextToHtml(), getHtmlBodyContent(), getInputElement() helpers.
+  utils.ts                   escapeHtml()/stripHtml() (one shared entity map), htmlToPlainText(), plainTextToHtml(), getHtmlBodyContent(), getInputElement() helpers.
   thunderbird-alarms.d.ts    Ambient types for alarms API.
   __tests__/                 Vitest specs + setupVitest.ts + testUtils.ts.
 

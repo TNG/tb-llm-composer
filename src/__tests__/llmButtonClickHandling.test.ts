@@ -91,7 +91,7 @@ describe("The llmActionClickHandler", () => {
     await llmActionClickHandler(MOCK_TAB, compose);
 
     expect(browser.compose.setComposeDetails).toHaveBeenCalledWith(MOCK_TAB_ID, {
-      body: `<p>${MOCK_RESPONSE_LLM_TEXT}</p><p>--<br>Jane &amp; co</p>`,
+      body: `<p>${MOCK_RESPONSE_LLM_TEXT}</p><div class="moz-signature">-- <br>Jane &amp; co</div>`,
     });
   });
 

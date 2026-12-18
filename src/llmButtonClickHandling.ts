@@ -1,4 +1,9 @@
-import { getFirstRecipientMailAddress, getPlainTextSignature } from "./emailHelpers";
+import {
+  getFirstRecipientMailAddress,
+  getHtmlSignature,
+  getPlainTextSignature,
+  htmlSignatureBlock,
+} from "./emailHelpers";
 import { startKeepAlive, stopKeepAlive } from "./keepAlive";
 import {
   isLlmTextCompletionResponse,
@@ -15,11 +20,7 @@ import {
   shouldStripThinkTag,
   type ThinkTagFeature,
 } from "./optionsParams";
-import {
-  getOriginalTabConversation,
-  getOriginalTabConversationForIdentity,
-  getOriginalTabReplyHtml,
-} from "./originalTabConversation";
+import { getOriginalTabConversation, getOriginalTabQuoteForIdentity, type ReplyQuote } from "./originalTabConversation";
 import {
   getEmailGenerationContext,
   getEmailGenerationPrompt,
@@ -150,7 +151,7 @@ export async function compose(tabId: number) {
     : [];
   const emailContext = await getEmailGenerationContext(identity, oldMessages, options);
 
-  const previousConversation = await getOriginalTabConversationForIdentity(tabId, identity);
+  const previousConversation = (await getOriginalTabQuoteForIdentity(tabId, identity))?.content;
   const emailPrompt = await getEmailGenerationPrompt(tabDetails, identity, previousConversation);
 
   const subject = tabDetails.subject;
@@ -194,40 +195,37 @@ async function handleComposeSuccessResponse(tabId: number, response: LlmTextComp
   // Re-read the identity: the user may have switched the From identity while the LLM was working.
   const tabDetails = await browser.compose.getComposeDetails(tabId);
   const identity = await getComposeIdentity(tabDetails);
-  const signature = getPlainTextSignature(identity);
+  const generatedEmail = await getCleanedUpGeneratedEmail(response, getPlainTextSignature(identity), options);
+  const tail = getBodyTail(tabDetails, await getOriginalTabQuoteForIdentity(tabId, identity), identity);
 
-  const cleanedUpGeneratedEmail = await getCleanedUpGeneratedEmail(response, signature, options);
-  // An HTML reply keeps its quote as HTML, so its formatting (blockquote, links) survives.
-  const originalHtml = tabDetails.isPlainText ? undefined : await getOriginalTabReplyHtml(tabId);
-  if (originalHtml !== undefined) {
-    await setComposeBodyText(tabId, tabDetails, cleanedUpGeneratedEmail, originalHtml);
-    return;
-  }
-
-  const originalContent = await getOriginalTabConversationForIdentity(tabId, identity);
-  const fullEmail =
-    cleanedUpGeneratedEmail +
-    `${originalContent ? `\n\n${originalContent}` : ""}` +
-    `${!originalContent && signature ? `\n\n--\n${signature}` : ""}`;
-
-  await setComposeBodyText(tabId, tabDetails, fullEmail);
+  // Thunderbird ignores `plainTextBody` in an HTML composer (and `body` in a plain text one), and whether
+  // a composer is HTML depends on the identity's settings, so write the matching field.
+  await browser.compose.setComposeDetails(
+    tabId,
+    tabDetails.isPlainText
+      ? { plainTextBody: `${generatedEmail}${tail}` }
+      : { body: `${plainTextToHtml(generatedEmail)}${tail}` },
+  );
 }
 
 /**
- * Thunderbird ignores `plainTextBody` in an HTML composer (and `body` in a plain text one), and
- * whether a composer is HTML depends on the identity's settings, so write the matching field.
- * `htmlTail` is appended as-is below the text in an HTML composer.
+ * What goes below the generated email, in the composer's format: the reply's or forward's quote, or else
+ * the identity's signature.
  */
-async function setComposeBodyText(
-  tabId: number,
+function getBodyTail(
   tabDetails: browser.compose.ComposeDetails,
-  text: string,
-  htmlTail = "",
-) {
-  await browser.compose.setComposeDetails(
-    tabId,
-    tabDetails.isPlainText ? { plainTextBody: text } : { body: `${plainTextToHtml(text)}${htmlTail}` },
-  );
+  quote: ReplyQuote | undefined,
+  identity: browser.identities.MailIdentity,
+): string {
+  if (tabDetails.isPlainText) {
+    const signature = getPlainTextSignature(identity);
+    const tail = quote?.content || (signature ? `--\n${signature}` : "");
+    return tail && `\n\n${tail}`;
+  }
+  // An HTML quote is kept as HTML, so its formatting (blockquote, links) survives.
+  if (quote) return quote.html ?? plainTextToHtml(quote.content);
+  const signature = getHtmlSignature(identity);
+  return signature ? htmlSignatureBlock(signature) : "";
 }
 
 function maybeStripThinkTag(content: string, options: Options, feature: ThinkTagFeature): string {

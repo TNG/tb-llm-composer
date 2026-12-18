@@ -83,14 +83,16 @@ export function mockBrowser(args: mockBrowserArgs) {
         set: vi.fn(),
       },
       local: {
-        get: async (key: string) => ({ [key]: localStore[key] }),
+        get: async (key?: string) => (key === undefined ? { ...localStore } : { [key]: localStore[key] }),
         set: async (items: { [key: string]: unknown }) => {
           for (const [k, v] of Object.entries(items)) {
             localStore[k] = v;
           }
         },
-        remove: async (k: string) => {
-          delete localStore[k];
+        remove: async (keys: string | string[]) => {
+          for (const k of Array.isArray(keys) ? keys : [keys]) {
+            delete localStore[k];
+          }
         },
       },
     },

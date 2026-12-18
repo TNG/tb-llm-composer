@@ -185,19 +185,8 @@ export async function handleMenuClickListener(info: OnClickData, tab?: Tab): Pro
   await executeLlmAction(info.menuItemId as LlmPluginAction, tab);
 }
 
-export async function enableSummarizeMenuEntryIfReply(tab: Tab): Promise<void> {
-  if (tab.id) {
-    const tabDetails = await browser.compose.getComposeDetails(tab.id);
-    if (tabDetails.type === "reply") {
-      await browser.menus.update("summarize", {
-        enabled: true,
-      });
-    } else {
-      await browser.menus.update("summarize", {
-        enabled: false,
-      });
-    }
-  }
+export async function enableSummarizeMenuEntryIfReply(tabDetails: browser.compose.ComposeDetails): Promise<void> {
+  await browser.menus.update("summarize", { enabled: tabDetails.type === "reply" });
 }
 
 export async function addCancelRequestMenuEntry() {

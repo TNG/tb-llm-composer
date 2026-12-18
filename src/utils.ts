@@ -22,16 +22,20 @@ export function stripThinkTags(text: string): string {
     .trim();
 }
 
+/** The characters `escapeHtml` encodes, and the entities `stripHtml` decodes back. */
+const HTML_ENTITIES: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
+const HTML_ENTITY_CHARS = Object.fromEntries(Object.entries(HTML_ENTITIES).map(([char, entity]) => [entity, char]));
+
+export function escapeHtml(text: string): string {
+  return text.replace(/[&<>"']/g, (char) => HTML_ENTITIES[char]);
+}
+
 export function stripHtml(html: string): string {
   return html
     .replace(/<(head|style|script)\b[^>]*>[\s\S]*?<\/\1>/gi, "") // drop content that is not text
     .replace(/<[^>]*>/g, " ") // replace tags with a space to avoid word-merging
     .replace(/&nbsp;/g, " ")
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
+    .replace(/&(?:amp|lt|gt|quot|#39);/g, (entity) => HTML_ENTITY_CHARS[entity])
     .replace(/[ \t]+/g, " ") // collapse horizontal whitespace
     .replace(/\n[ \t]+/g, "\n") // trim leading whitespace on each line
     .replace(/[ \t]+\n/g, "\n") // trim trailing whitespace on each line
@@ -46,13 +50,7 @@ export function getHtmlBodyContent(html: string): string {
 
 /** Escape plain text and turn its line breaks into HTML, for writing into an HTML composer. */
 export function plainTextToHtml(text: string): string {
-  const escaped = text
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
-  return `<p>${escaped
+  return `<p>${escapeHtml(text)
     .replace(/\r\n/g, "\n")
     .split(/\n{2,}/)
     .join("</p><p>")
