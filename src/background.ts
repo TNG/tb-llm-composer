@@ -31,7 +31,7 @@ import {
 } from "./menu";
 import { notifyOnError, timedNotification } from "./notifications";
 import { getPluginOptions } from "./optionsParams";
-import { deleteFromOriginalTabCache, storeOriginalReplyText } from "./originalTabConversation";
+import { deleteFromOriginalTabCache, migrateLegacyTabCache, storeOriginalReplyText } from "./originalTabConversation";
 import { createPopupWindow, extensionPageUrl } from "./popupSize";
 import {
   continueReport,
@@ -91,6 +91,7 @@ browser.tabs.onCreated.addListener(async (tab: Tab) => {
 });
 
 browser.tabs.onRemoved.addListener(deleteFromOriginalTabCache);
+void migrateLegacyTabCache().catch((e) => console.warn("LLM-CONVO-CACHE: could not migrate the old cache", e));
 
 // The toolbar action menu (organise/report) and the compose_action menu
 // (compose/summarize) share the browser.menus namespace. Route the action-menu

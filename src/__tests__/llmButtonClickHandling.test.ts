@@ -229,6 +229,16 @@ describe("The llmActionClickHandler", () => {
     // user should not be notified if they canceled the request themselves
     expect(global.browser.notifications.create).not.toHaveBeenCalled();
   });
+
+  test("does not summarize a forward, even though its message is cached", async () => {
+    mockBrowser({ composeDetailsType: "forward" });
+    await updateOriginalTabCache(MOCK_TAB_ID, { content: "Forwarded message" });
+
+    await handleMenuClickListener({ menuItemId: "summarize" } as browser.menus.OnClickData, MOCK_TAB);
+
+    expect(sendContentToLlm).not.toHaveBeenCalled();
+    await deleteFromOriginalTabCache(MOCK_TAB_ID);
+  });
 });
 
 const THINK_TAG_CONTENT = "<think>some internal reasoning</think>";

@@ -4,6 +4,7 @@ import {
   getOriginalTabConversation,
   getOriginalTabConversationCacheContent,
   getOriginalTabQuoteForIdentity,
+  migrateLegacyTabCache,
   storeOriginalReplyText,
   updateOriginalTabCache,
 } from "../originalTabConversation";
@@ -140,6 +141,21 @@ describe("The storeOriginalReplyTextAndSummarize", () => {
       },
     });
     expect(await getOriginalTabConversation(testTab.id as number)).toBe("Previous Conversation\nBye");
+  });
+
+  test("migrates the old shared cache to per-tab keys for open tabs, then removes it", async () => {
+    mockBrowser({});
+    browser.tabs.query = vi.fn().mockResolvedValue([testTab]);
+    await browser.storage.local.set({
+      ORIGINAL_TAB_CONVERSATION: { [testTab.id as number]: "Open tab's quote", 42: { content: "Closed tab's quote" } },
+    });
+
+    await migrateLegacyTabCache();
+
+    expect(await getOriginalTabConversationCacheContent()).toEqual({
+      [testTab.id as number]: { content: "Open tab's quote" },
+    });
+    expect((await browser.storage.local.get("ORIGINAL_TAB_CONVERSATION")).ORIGINAL_TAB_CONVERSATION).toBeUndefined();
   });
 
   describe("getOriginalTabQuoteForIdentity", () => {

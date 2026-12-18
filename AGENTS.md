@@ -27,7 +27,7 @@ It uses any **OpenAI-compatible chat-completions HTTP endpoint**. Endpoint URL, 
 | Concern | Choice |
 | --- | --- |
 | Language | TypeScript 5 (strict), ES2022, ESM |
-| Package manager | **pnpm** (v12.3+), Node **>=26** (CI uses Node 26) |
+| Package manager | **pnpm** (v12.29+), Node **>=26** (CI uses Node 26) |
 | Thunderbird | **>=128** (`strict_min_version`; first release with official MV3, plus folder ids, `folders.query`, `rootFolder`, `folderId`/account arrays in `messages.query`) |
 | Bundler | Webpack 5 (`ts-loader`, Terser) |
 | Linter/format | **Biome** (`biome.json`): 2 spaces, double quotes, width 120 |
@@ -160,8 +160,8 @@ build/                       Generated webpack output (do not edit manually).
 - Preserve dev/prod split: new top-level buttons/titles should include `" (dev)"` in `manifest.json` so dev installs do not clash with production (`webpack.config.js` transform strips it for prod).
 - Tests run in node with `globals: true`; fetch/network is mocked by `vitest-fetch-mock` (`src/__tests__/setupVitest.ts`).
 - Folder paths are only unique per account (every IMAP account has `/INBOX`): pass an `accountId` to `resolveFolderPath`/`getAllFolderPaths`, or a `createFolderPathResolver()` (prefers an account, loads each account's tree once) for account-less option paths (organise rules resolve in the displayed folder's account first).
-- Compose uses the tab's *current* identity: `getPlainTextSignature()` (flattens HTML signatures) and `getOriginalTabConversationForIdentity()` (swaps the opening identity's signature in the reply quote cached at open). Sent-mail style context only reads that identity's account's Sent folder.
-- Plain-text compose is the only fully supported mode; HTML reply content is normalized with `stripHtml`, and storing HTML reply throws.
+- Compose uses the tab's *current* identity: `getPlainTextSignature()`/`getHtmlSignature()` and `getOriginalTabQuoteForIdentity()` (swaps the opening identity's signature in the quote cached at open). Sent-mail style context only reads that identity's account's Sent folder.
+- Plain-text and HTML composers are both supported: replies/forwards are cached in the composer's format, prompts use `htmlToPlainText()` of the HTML body, and results are written as `body` (HTML) or `plainTextBody` to match the composer. Summarize is for replies only (menu and shortcut).
 - Commits and PRs: do not mention AI/agents (no `Co-Authored-By` AI trailers, no "Generated with" lines) — AI assistance is assumed. Sign off commits (`git commit -s`).
 
 ## References

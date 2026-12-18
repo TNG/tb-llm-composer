@@ -315,9 +315,11 @@ export async function writeSummaryAnswer(
 export async function executeLlmAction(actionId: LlmPluginAction, tab: Tab) {
   switch (actionId) {
     case "summarize":
-      await llmActionClickHandler(tab, async (tabId: number) =>
-        summarize(tabId, await getOriginalTabConversation(tabId)),
-      );
+      await llmActionClickHandler(tab, async (tabId: number) => {
+        // Replies only, like the menu entry: a forward's message is cached too, but for compose.
+        const isReply = (await browser.compose.getComposeDetails(tabId)).type === "reply";
+        return summarize(tabId, isReply ? await getOriginalTabConversation(tabId) : undefined);
+      });
       break;
     case "compose":
       await llmActionClickHandler(tab, compose);

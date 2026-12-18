@@ -4,6 +4,22 @@ import { getHtmlBodyContent, htmlToPlainText } from "./utils";
 // One storage key per tab, so reading or updating a tab's quote does not load every open composer's.
 const cacheKeyPrefix = "ORIGINAL_TAB_CONVERSATION:";
 const cacheKey = (tabId: number) => `${cacheKeyPrefix}${tabId}`;
+// Earlier versions kept every tab's quote in one object under this key.
+const legacyCacheKey = "ORIGINAL_TAB_CONVERSATION";
+
+/** Move quotes cached by earlier versions to per-tab keys (for tabs still open), then drop the shared key. */
+export async function migrateLegacyTabCache(): Promise<void> {
+  const legacy = (await browser.storage.local.get(legacyCacheKey))[legacyCacheKey] as
+    | { [tabId: string]: CachedReply | string }
+    | undefined;
+  if (!legacy) return;
+  const openTabIds = new Set((await browser.tabs.query({})).map((tab) => tab.id));
+  const migrated = Object.entries(legacy)
+    .filter(([tabId]) => openTabIds.has(Number(tabId)))
+    .map(([tabId, reply]) => [cacheKey(Number(tabId)), typeof reply === "string" ? { content: reply } : reply]);
+  await browser.storage.local.set(Object.fromEntries(migrated));
+  await browser.storage.local.remove(legacyCacheKey);
+}
 
 /**
  * A reply's (or forward's) quote as cached when its composer opened, in the composer's format — `content`
@@ -81,11 +97,12 @@ export async function deleteFromOriginalTabCache(tabId: number): Promise<void> {
 
 export async function clearOriginalTabCache(): Promise<void> {
   console.log("LLM-CONVO-CACHE: Reset");
-  await browser.storage.local.remove(
-    Object.keys(await getOriginalTabConversationCacheContent())
+  await browser.storage.local.remove([
+    legacyCacheKey,
+    ...Object.keys(await getOriginalTabConversationCacheContent())
       .map(Number)
       .map(cacheKey),
-  );
+  ]);
 }
 
 /** Cache the quote of a reply or forward composer that just opened, as described by `tabDetails`. */
