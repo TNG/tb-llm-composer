@@ -685,12 +685,9 @@ if (!browser.action) {
 }
 
 // ── Runtime messages (options page + report window) ────────────────────────────
-type ReportFolderPayload = { accountId: string; path: string } | null;
-
 type RuntimeRequestMessage =
   | { type: "get-folder-paths"; accountId?: string }
   | { type: "get-accounts" }
-  | { type: "get-active-folder" }
   | {
       type: "generate-report";
       windowId: number;
@@ -717,7 +714,6 @@ function isRuntimeRequestMessage(value: unknown): value is RuntimeRequestMessage
   return (
     type === "get-folder-paths" ||
     type === "get-accounts" ||
-    type === "get-active-folder" ||
     type === "generate-report" ||
     type === "cancel-report" ||
     type === "reset-report" ||
@@ -766,11 +762,6 @@ browser.runtime.onMessage.addListener((message: unknown) => {
 
     case "get-accounts":
       return listAccountInfos();
-
-    case "get-active-folder":
-      return getActiveMailFolder().then((folder): { folder: ReportFolderPayload } => ({
-        folder: folder?.accountId && folder?.path ? { accountId: folder.accountId, path: folder.path } : null,
-      }));
 
     case "generate-report":
       // Run detached and ack immediately; the outcome is delivered later via a `report-result`
