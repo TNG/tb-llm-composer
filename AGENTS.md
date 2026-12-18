@@ -27,7 +27,7 @@ It uses any **OpenAI-compatible chat-completions HTTP endpoint**. Endpoint URL, 
 | Concern | Choice |
 | --- | --- |
 | Language | TypeScript 5 (strict), ES2022, ESM |
-| Package manager | **pnpm** (v12.3+), Node **>=26** (CI uses Node 26) |
+| Package manager | **pnpm** (v12.29+), Node **>=26** (CI uses Node 26) |
 | Thunderbird | **>=128** (`strict_min_version`; first release with official MV3, plus folder ids, `folders.query`, `rootFolder`, `folderId`/account arrays in `messages.query`) |
 | Bundler | Webpack 5 (`ts-loader`, Terser) |
 | Linter/format | **Biome** (`biome.json`): 2 spaces, double quotes, width 120 |
@@ -60,7 +60,9 @@ src/
   optionsParams.ts           Option/parameter types, DEFAULT_OPTIONS (incl. default system prompts), getPluginOptions() (reads browser.storage.sync), getEndpointSettings(options, feature) and getAdvancedPrompt() — advanced settings only apply while showAdvancedOptions is on.
 
   llmButtonClickHandling.ts  compose()/summarize()/cancel() flows; per-tab request state (AllRequestsStatus); think-tag stripping;
-                             writes results via browser.compose.setComposeDetails.
+                             writes results via browser.compose.setComposeDetails — `body` (text converted to HTML) in an HTML
+                             composer, `plainTextBody` otherwise; Thunderbird silently ignores the other field. getBodyTail()
+                             appends the cached quote (or the signature) below the generated text in the composer's format.
   llmConnection.ts           sendContentToLlm()/callLlmApi(); runAgenticLlm() tool-calling loop; fetch to LLM endpoint;
                              request/response + tool (LlmToolDefinition/LlmToolHandler) types; abort + timeout.
   summary.ts                 Pure summary types + parseSummaryResponse() (JSON {summary, openPoints[single|multi|text]}, plain-text fallback)
@@ -68,9 +70,9 @@ src/
   summaryWindow.ts           Hands a summary to its popup (storage.session + handoff key) and opens it; cleanup on window close.
   summaryPopup.ts            Summary popup UI (public/summary.html): summary, open points as option lists/text boxes, "Write answer".
   promptAndContext.ts        Builds system/user messages (context + prompt) for body, subject, and summary generation.
-  emailOrganising.ts         organiseCurrentFolder(); organise folder messages via LLM and move with browser.messages.move() to FolderRule targets.
+  emailOrganising.ts         organiseFolder(folder); organise folder messages via LLM and move with browser.messages.move() to FolderRule targets.
                              Runs the deterministic pre-filter pass first (see preFilters.ts) so matched mail never reaches the LLM.
-                             planOrganiseFolder(folder) classifies any folder (planOrganiseCurrentFolder = displayed one); an OrganisePlan
+                             planOrganiseFolder(folder) classifies any folder (getActiveMailFolder(windowId) = the one displayed in the clicked window); an OrganisePlan
                              has `sources` and entries carry `sourceIndex`, so mergeOrganisePlans() combines several folders' plans
                              (destinations de-duplicated per account+path) and applyOrganisePlan() moves per source, returning per-source tallies.
                              Also exports resolveFolderPath()/extractTextFromPart() reused by report tools, and the account helpers shared
@@ -110,11 +112,11 @@ src/
 
   menu.ts                    Native menu entries for the compose_action (compose/summarize) and toolbar action (organise/report) menus + shortcut labels.
   retrieveSentContext.ts     Gets recent sent mail to a recipient (writing style context).
-  originalTabConversation.ts Caches reply quote per tab (with the identity it was opened as) in browser.storage.local.
-  emailHelpers.ts            MIME text extraction; first-recipient address helper.
+  originalTabConversation.ts Caches a reply's quote (or forwarded message) in the composer's format (text, or <body> HTML) with the identity it was opened as, one browser.storage.local key per tab; getOriginalTabQuoteForIdentity() swaps the signature after a From change.
+  emailHelpers.ts            MIME text extraction; first-recipient address helper; signatures as text/HTML and swapping them (replaceHtmlSignature targets Thunderbird's .moz-signature via DOMParser).
   keepAlive.ts               Alarm-based keep-alive to prevent MV3 suspension during long LLM calls (~90s idle threshold).
   notifications.ts           timedNotification() + notifyOnError() wrapper.
-  utils.ts                   stripHtml(), getInputElement() helper.
+  utils.ts                   escapeHtml()/stripHtml() (one shared entity map), htmlToPlainText(), plainTextToHtml(), getHtmlBodyContent(), getInputElement() helpers.
   thunderbird-alarms.d.ts    Ambient types for alarms API.
   __tests__/                 Vitest specs + setupVitest.ts + testUtils.ts.
 
@@ -141,7 +143,7 @@ build/                       Generated webpack output (do not edit manually).
 - **LLM HTTP call:** `sendContentToLlm(messages, signal, feature)` / `runAgenticLlm` (report) resolve the endpoint via `getEndpointSettings` (a per-feature override in advanced mode, else the main endpoint); `callLlmApi` POSTs `{ messages, ...params }` to it, adds `Authorization: Bearer` if a token exists, merges user-abort and timeout signals, and wraps fetch with keep-alive. Summarize/organise always append their required JSON answer format to the (editable) system prompt.
 - **Toolbar action menu:** `browser.action` is a native menu (`"type": "menu"`) whose entries (`organise-folder`, `create-report`, and the `workflows` submenu with `run-workflow:<id>` / `edit-workflows` / `workflow-results`) are registered via `browser.menus` in `menu.ts`, matching the compose_action menu. `background.ts` `menus.onClicked` routes those ids; other ids fall through to the LLM action handler.
 - **Pre-filter pass:** before any LLM call, `prepareOrganise` applies `options.preFilterRules` (first match wins) — a match moves the message to the rule's `targetFolderPath`, or leaves it in place when that is empty, and removes it from the classifier's set either way. Its tallies are folded into the run summary and reported in their own notification. Configured in the options "Organise Folder" section, which also links to Thunderbird's native message filters (Tools ▸ Message Filters) since those cannot be triggered from an add-on.
-- **Folder sort flow:** `organiseCurrentFolder` classifies + moves messages one chunk at a time (moves happen right after each chunk is labelled, so progress is durable), reporting a percentage via an `onProgress` callback shown through the running-job UI (see below); its cancel entry (or the shortcut) aborts the in-flight run. On abort the run still shows the final popup summarising what was moved so far.
+- **Folder sort flow:** `organiseFolder` classifies + moves messages one chunk at a time (moves happen right after each chunk is labelled, so progress is durable), reporting a percentage via an `onProgress` callback shown through the running-job UI (see below); its cancel entry (or the shortcut) aborts the in-flight run. On abort the run still shows the final popup summarising what was moved so far.
 - **Report flow:** report window (`reports.ts`) sends `generate-report` with a `ReportRequest`; `generateReport` probes search capability (`assertSearchCapabilities`), then `runAgenticLlm` loops the model with `search_messages`/`get_messages`/`get_thread`/`aggregate_messages` tools (token-frugal: metadata first, full bodies fetched in batches on demand under a per-run body budget) up to `reportMaxSteps`. Tool calls requested in one step run concurrently (results appended in request order), reasoning is stripped from assistant tool-call turns before they enter the history, old tool results are compacted by `compactReportHistory`, and `reportDisableThinking` adds `chat_template_kwargs.enable_thinking=false` to every step. While it runs, `runAgenticLlm` emits `AgenticProgress` (`llmCalls`/`toolCalls`/`phase`) via an `onProgress` callback; the background relays it to the window as `report-progress` messages, which the popup shows as a live counter row with a Stop button. Stop (or the send-button stop glyph) sends `cancel-report`, which aborts. Refining continues the same agent conversation: `runAgenticLlm` returns the full message history, the background keeps it per report window (`reportSessions`), and a follow-up Create sends `continueConversation: true` so `continueReport` appends the new instruction to that history instead of starting over; if the window's days/folder/accounts changed since, it switches to a new scope (fresh tool cache) and tells the model the new scope. The "New report" button sends `reset-report` to drop the stored conversation. Prompts can be saved by name and re-loaded via a dropdown (`reportPrompts.ts`, `browser.storage.sync`).
 - **Running job:** organise runs and workflows share one job slot in `background.ts` (`beginJob`/`updateJob`/`endJob`): while a job runs, the toolbar entries (incl. the Workflows submenu) are replaced by a single `cancel-job` entry titled with the live status, and the action title/icon mirror it. The organise shortcut cancels whatever job runs.
 - **Workflow flow:** toolbar `run-workflow:<id>` (or `run-workflow` message from the editor) → `startWorkflowRun` plans all organise steps quietly. If anything would move, the job UI ends and `openConfirmWindow` stores the merged plan with `workflow: {runId, workflowName}`; the run waits. OK → `applyConfirmedPlan` (claims the plan first) applies moves and calls `continueWorkflow(runId, tallies)`; closing/cancelling the window → `onConfirmWindowClosed` (window→plan key persisted in storage.session, survives suspension) calls `continueWorkflow(runId, null)` = skip all moves. Both resume under a new job UI, run the reports, store the result and open the results window. The Workflows submenu is rebuilt on `storage.onChanged` (sync) for workflow keys.
@@ -158,8 +160,8 @@ build/                       Generated webpack output (do not edit manually).
 - Preserve dev/prod split: new top-level buttons/titles should include `" (dev)"` in `manifest.json` so dev installs do not clash with production (`webpack.config.js` transform strips it for prod).
 - Tests run in node with `globals: true`; fetch/network is mocked by `vitest-fetch-mock` (`src/__tests__/setupVitest.ts`).
 - Folder paths are only unique per account (every IMAP account has `/INBOX`): pass an `accountId` to `resolveFolderPath`/`getAllFolderPaths`, or a `createFolderPathResolver()` (prefers an account, loads each account's tree once) for account-less option paths (organise rules resolve in the displayed folder's account first).
-- Compose uses the tab's *current* identity: `getPlainTextSignature()` (flattens HTML signatures) and `getOriginalTabConversationForIdentity()` (swaps the opening identity's signature in the reply quote cached at open). Sent-mail style context only reads that identity's account's Sent folder.
-- Plain-text compose is the only fully supported mode; HTML reply content is normalized with `stripHtml`, and storing HTML reply throws.
+- Compose uses the tab's *current* identity: `getPlainTextSignature()`/`getHtmlSignature()` and `getOriginalTabQuoteForIdentity()` (swaps the opening identity's signature in the quote cached at open). Sent-mail style context only reads that identity's account's Sent folder.
+- Plain-text and HTML composers are both supported: replies/forwards are cached in the composer's format, prompts use `htmlToPlainText()` of the HTML body, and results are written as `body` (HTML) or `plainTextBody` to match the composer. Summarize is for replies only (menu and shortcut).
 - Commits and PRs: do not mention AI/agents (no `Co-Authored-By` AI trailers, no "Generated with" lines) — AI assistance is assumed. Sign off commits (`git commit -s`).
 
 ## References

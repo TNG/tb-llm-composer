@@ -1,4 +1,9 @@
-import { getFirstRecipientMailAddress, getPlainTextSignature } from "./emailHelpers";
+import {
+  getFirstRecipientMailAddress,
+  getHtmlSignature,
+  getPlainTextSignature,
+  htmlSignatureBlock,
+} from "./emailHelpers";
 import { startKeepAlive, stopKeepAlive } from "./keepAlive";
 import {
   isLlmTextCompletionResponse,
@@ -15,7 +20,7 @@ import {
   shouldStripThinkTag,
   type ThinkTagFeature,
 } from "./optionsParams";
-import { getOriginalTabConversation, getOriginalTabConversationForIdentity } from "./originalTabConversation";
+import { getOriginalTabConversation, getOriginalTabQuoteForIdentity, type ReplyQuote } from "./originalTabConversation";
 import {
   getEmailGenerationContext,
   getEmailGenerationPrompt,
@@ -26,7 +31,7 @@ import {
 import { getSentMessages } from "./retrieveSentContext";
 import { parseSummaryResponse } from "./summary";
 import { deleteSummary, loadSummary, openSummaryWindow } from "./summaryWindow";
-import { stripHtml } from "./utils";
+import { getHtmlBodyContent, plainTextToHtml } from "./utils";
 
 import Tab = browser.tabs.Tab;
 
@@ -146,7 +151,7 @@ export async function compose(tabId: number) {
     : [];
   const emailContext = await getEmailGenerationContext(identity, oldMessages, options);
 
-  const previousConversation = await getOriginalTabConversationForIdentity(tabId, identity);
+  const previousConversation = (await getOriginalTabQuoteForIdentity(tabId, identity))?.content;
   const emailPrompt = await getEmailGenerationPrompt(tabDetails, identity, previousConversation);
 
   const subject = tabDetails.subject;
@@ -190,18 +195,37 @@ async function handleComposeSuccessResponse(tabId: number, response: LlmTextComp
   // Re-read the identity: the user may have switched the From identity while the LLM was working.
   const tabDetails = await browser.compose.getComposeDetails(tabId);
   const identity = await getComposeIdentity(tabDetails);
-  const signature = getPlainTextSignature(identity);
+  const generatedEmail = await getCleanedUpGeneratedEmail(response, getPlainTextSignature(identity), options);
+  const tail = getBodyTail(tabDetails, await getOriginalTabQuoteForIdentity(tabId, identity), identity);
 
-  const originalContent = await getOriginalTabConversationForIdentity(tabId, identity);
-  const cleanedUpGeneratedEmail = await getCleanedUpGeneratedEmail(response, signature, options);
-  const fullEmail =
-    cleanedUpGeneratedEmail +
-    `${originalContent ? `\n\n${originalContent}` : ""}` +
-    `${!originalContent && signature ? `\n\n--\n${signature}` : ""}`;
+  // Thunderbird ignores `plainTextBody` in an HTML composer (and `body` in a plain text one), and whether
+  // a composer is HTML depends on the identity's settings, so write the matching field.
+  await browser.compose.setComposeDetails(
+    tabId,
+    tabDetails.isPlainText
+      ? { plainTextBody: `${generatedEmail}${tail}` }
+      : { body: `${plainTextToHtml(generatedEmail)}${tail}` },
+  );
+}
 
-  await browser.compose.setComposeDetails(tabId, {
-    plainTextBody: fullEmail,
-  });
+/**
+ * What goes below the generated email, in the composer's format: the reply's or forward's quote, or else
+ * the identity's signature.
+ */
+function getBodyTail(
+  tabDetails: browser.compose.ComposeDetails,
+  quote: ReplyQuote | undefined,
+  identity: browser.identities.MailIdentity,
+): string {
+  if (tabDetails.isPlainText) {
+    const signature = getPlainTextSignature(identity);
+    const tail = quote?.content || (signature ? `--\n${signature}` : "");
+    return tail && `\n\n${tail}`;
+  }
+  // An HTML quote is kept as HTML, so its formatting (blockquote, links) survives.
+  if (quote) return quote.html ?? plainTextToHtml(quote.content);
+  const signature = getHtmlSignature(identity);
+  return signature ? htmlSignatureBlock(signature) : "";
 }
 
 function maybeStripThinkTag(content: string, options: Options, feature: ThinkTagFeature): string {
@@ -270,10 +294,13 @@ export async function writeSummaryAnswer(
 
   if (instructions.trim()) {
     const details = await browser.compose.getComposeDetails(summary.tabId);
-    const currentBody = details.isPlainText ? (details.plainTextBody ?? "") : stripHtml(details.body ?? "");
-    await browser.compose.setComposeDetails(summary.tabId, {
-      plainTextBody: `${instructions.trim()}\n\n${currentBody.replace(/^\s+/, "")}`,
-    });
+    // Keep an HTML body as HTML below the instructions, so its quote formatting survives.
+    await browser.compose.setComposeDetails(
+      summary.tabId,
+      details.isPlainText
+        ? { plainTextBody: `${instructions.trim()}\n\n${(details.plainTextBody ?? "").replace(/^\s+/, "")}` }
+        : { body: `${plainTextToHtml(instructions.trim())}${getHtmlBodyContent(details.body ?? "")}` },
+    );
   }
   await deleteSummary(summaryKey);
   // Detached: the popup closes right away while the composer shows the usual busy state. Keep the
@@ -288,9 +315,11 @@ export async function writeSummaryAnswer(
 export async function executeLlmAction(actionId: LlmPluginAction, tab: Tab) {
   switch (actionId) {
     case "summarize":
-      await llmActionClickHandler(tab, async (tabId: number) =>
-        summarize(tabId, await getOriginalTabConversation(tabId)),
-      );
+      await llmActionClickHandler(tab, async (tabId: number) => {
+        // Replies only, like the menu entry: a forward's message is cached too, but for compose.
+        const isReply = (await browser.compose.getComposeDetails(tabId)).type === "reply";
+        return summarize(tabId, isReply ? await getOriginalTabConversation(tabId) : undefined);
+      });
       break;
     case "compose":
       await llmActionClickHandler(tab, compose);

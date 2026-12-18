@@ -83,6 +83,22 @@ describe("Testing getEmailGenerationPrompt", () => {
     expect(result).toEqual(expectedPrompt);
   });
 
+  test("HTML email body, ignoring the document's head", async () => {
+    const result = getEmailGenerationPrompt(
+      {
+        isPlainText: false,
+        body: "<html><head><style>p { margin: 0; }</style></head><body><p>Test <b>email</b></p></body></html>",
+        type: "new",
+      },
+      IDENTITY,
+    );
+
+    expect(result).toEqual({
+      content: "This is what I want the content of my email to be:\nTest email",
+      role: LlmRoles.USER,
+    });
+  });
+
   test("plain text email body, signature, no previous conversation", async () => {
     const testSignature = "My signature";
     const testEmailWithoutSignature = "Test email";
