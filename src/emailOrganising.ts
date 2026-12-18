@@ -371,11 +371,18 @@ function collectPaths(folders: browser.folders.MailFolder[], out: Set<string>) {
 }
 
 /**
- * Return the active mail tab's displayed folder across normal mail windows. Unlike a
- * `currentWindow` query this ignores extension popup windows, so it keeps working when the
- * caller was triggered from the action popup or a report window.
+ * Return the displayed folder of the active mail tab in `windowId` — the window the action was started
+ * from. Without a window id (or when that window shows no folder) fall back to the active mail tab of any
+ * normal mail window; unlike a `currentWindow` query this ignores extension popup windows, so it keeps
+ * working when the caller was triggered from the action popup or a report window.
  */
-export async function getActiveMailFolder(): Promise<browser.folders.MailFolder | undefined> {
+export async function getActiveMailFolder(windowId?: number): Promise<browser.folders.MailFolder | undefined> {
+  if (windowId !== undefined) {
+    const [mailTab] = await browser.mailTabs.query({ active: true, windowId });
+    if (mailTab?.displayedFolder) {
+      return mailTab.displayedFolder;
+    }
+  }
   const mailTabs = await browser.mailTabs.query({ active: true });
   for (const mailTab of mailTabs) {
     if (mailTab.displayedFolder) {
@@ -713,8 +720,9 @@ async function applyPreFilterMoves(
 export async function organiseCurrentFolder(
   abortSignal: AbortSignal,
   onProgress?: (percent: number) => void | Promise<void>,
+  windowId?: number,
 ): Promise<OrganiseResult> {
-  const prepared = await prepareOrganise(await getActiveMailFolder());
+  const prepared = await prepareOrganise(await getActiveMailFolder(windowId));
   if (!prepared) {
     return { moved: 0, keptInPlace: 0, errors: 0, aborted: false };
   }
@@ -802,8 +810,9 @@ export async function organiseCurrentFolder(
 export async function planOrganiseCurrentFolder(
   abortSignal: AbortSignal,
   onProgress?: (percent: number) => void | Promise<void>,
+  windowId?: number,
 ): Promise<OrganisePlan | null> {
-  return planOrganiseFolder(await getActiveMailFolder(), abortSignal, onProgress);
+  return planOrganiseFolder(await getActiveMailFolder(windowId), abortSignal, onProgress);
 }
 
 /**

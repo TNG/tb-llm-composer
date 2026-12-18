@@ -68,8 +68,8 @@ import OnClickData = browser.menus.OnClickData;
 // Otherwise, the shortcuts may not work if the background script is not running (which is after 90s of idling or so)
 browser.commands.onCommand.addListener((command: string, tab: Tab) => {
   // The toolbar-action commands aren't compose actions; route them to their handlers.
-  if (command === "organise-folder") return void toggleOrganiseFolder();
-  if (command === "create-report") return void openReportWindow();
+  if (command === "organise-folder") return void toggleOrganiseFolder(tab?.windowId);
+  if (command === "create-report") return void openReportWindow(undefined, tab?.windowId);
   return void executeLlmAction(command as LlmPluginAction, tab);
 });
 
@@ -97,9 +97,9 @@ browser.tabs.onRemoved.addListener(deleteFromOriginalTabCache);
 browser.menus.onClicked.addListener((info: OnClickData, tab?: Tab) => {
   const menuItemId = `${info.menuItemId}`;
   // "organise-folder" starts a run; the cancel entry (shown while a job is in progress) aborts it.
-  if (menuItemId === "organise-folder") return void toggleOrganiseFolder();
+  if (menuItemId === "organise-folder") return void toggleOrganiseFolder(tab?.windowId);
   if (menuItemId === cancelJobMenuEntry.id) return void cancelRunningJob();
-  if (menuItemId === "create-report") return void openReportWindow();
+  if (menuItemId === "create-report") return void openReportWindow(undefined, tab?.windowId);
   if (menuItemId.startsWith(RUN_WORKFLOW_MENU_PREFIX)) {
     return void runWorkflow(menuItemId.slice(RUN_WORKFLOW_MENU_PREFIX.length));
   }
@@ -222,8 +222,11 @@ async function setJobActionState(status: string | null) {
 
 // ── Organise-folder action ─────────────────────────────────────────────────────
 
-/** Start organising the active folder, or cancel the running job if one exists. */
-async function toggleOrganiseFolder(): Promise<void> {
+/**
+ * Start organising the folder shown in `windowId` (the window the action was started from), or cancel
+ * the running job if one exists.
+ */
+async function toggleOrganiseFolder(windowId?: number): Promise<void> {
   const options = await getPluginOptions();
   const confirmBeforeMoving = options.confirmMovesBeforeApplying ?? true;
 
@@ -240,7 +243,7 @@ async function toggleOrganiseFolder(): Promise<void> {
     try {
       if (confirmBeforeMoving) {
         // Classify only, then let the user confirm/adjust in a popup before anything moves.
-        const plan = await planOrganiseCurrentFolder(abortController.signal, onProgress);
+        const plan = await planOrganiseCurrentFolder(abortController.signal, onProgress, windowId);
         // Classification is done and the popup takes over from here, so end the "Organising…" UI NOW,
         // while the background is still active. Deferring to `finally` is unsafe: opening the popup
         // hands focus to the new window and MV3 may suspend the idle background before the deferred
@@ -258,7 +261,7 @@ async function toggleOrganiseFolder(): Promise<void> {
         }
       } else {
         // Classify and move automatically, in batches.
-        await organiseCurrentFolder(abortController.signal, onProgress);
+        await organiseCurrentFolder(abortController.signal, onProgress, windowId);
       }
     } finally {
       // Safety net for the automatic path and for any error/abort before the popup handoff.
@@ -577,15 +580,16 @@ const reportAbortControllers = new Map<number, AbortController>();
 const reportSessions = new Map<number, { messages: LlmApiRequestMessage[]; scope: ReportScope }>();
 
 /**
- * Open the report window, seeding it with the active folder context via URL params — or, with
- * `workflowReport`, with that report of the last workflow run (its scope and text) to refine it.
+ * Open the report window, seeding it with the folder shown in `windowId` (the window it was started
+ * from) via URL params — or, with `workflowReport`, with that report of the last workflow run (its
+ * scope and text) to refine it.
  */
-async function openReportWindow(workflowReport?: number): Promise<void> {
+async function openReportWindow(workflowReport?: number, windowId?: number): Promise<void> {
   const params = new URLSearchParams();
   if (workflowReport !== undefined) {
     params.set("workflowReport", `${workflowReport}`);
   } else {
-    const folder = await getActiveMailFolder();
+    const folder = await getActiveMailFolder(windowId);
     if (folder?.accountId) params.set("accountId", folder.accountId);
     if (folder?.path) params.set("path", folder.path);
     if (folder?.name) params.set("name", folder.name);

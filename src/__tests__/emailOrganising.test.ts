@@ -44,6 +44,7 @@ vi.mock("../optionsParams", async () => {
 
 import {
   createFolderPathResolver,
+  getActiveMailFolder,
   getAllFolderPaths,
   organiseCurrentFolder,
   planOrganiseCurrentFolder,
@@ -717,5 +718,37 @@ describe("folder lookup across accounts", () => {
   test("getAllFolderPaths can be limited to one account", async () => {
     expect(await getAllFolderPaths("home")).toEqual(["/INBOX", "/Family"]);
     expect(await getAllFolderPaths()).toEqual(["/INBOX", "/Archive", "/Family"]);
+  });
+});
+
+describe("getActiveMailFolder with several mail windows", () => {
+  const inbox = { accountId: "work", path: "/INBOX", name: "INBOX" };
+  const family = { accountId: "home", path: "/Family", name: "Family" };
+  beforeEach(() => {
+    // Window 1 is listed first; the action was started from window 2.
+    const mailTabs = [
+      { windowId: 1, displayedFolder: inbox },
+      { windowId: 2, displayedFolder: family },
+    ];
+    global.browser = {
+      mailTabs: {
+        query: vi.fn(async ({ windowId }: { windowId?: number }) =>
+          mailTabs.filter((tab) => windowId === undefined || tab.windowId === windowId),
+        ),
+      },
+    } as unknown as typeof browser;
+  });
+
+  afterAll(() => {
+    global.browser = originalBrowser;
+  });
+
+  test("returns the folder of the window the action was started from", async () => {
+    expect(await getActiveMailFolder(2)).toEqual(family);
+  });
+
+  test("falls back to any mail window without a window id or a mail tab in it", async () => {
+    expect(await getActiveMailFolder()).toEqual(inbox);
+    expect(await getActiveMailFolder(3)).toEqual(inbox);
   });
 });
