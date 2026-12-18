@@ -1,6 +1,6 @@
 {
   "name": "llm-thunderbird",
-  "version": "2.5.0",
+  "version": "3.0.0",
   "description": "A Thunderbird extension enabling LLM support while writing E-Mails",
   "main": "background.js",
   "engines": {
