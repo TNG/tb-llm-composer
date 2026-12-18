@@ -561,6 +561,7 @@
           <span id="version-label" class="version-label"></span>
           <button type="button" id="next-version" class="icon-btn text-btn" title="Next version" aria-label="Next report version">›</button>
         </span>
+        <button type="button" id="edit-btn" class="icon-btn text-btn" disabled>Edit</button>
         <button type="button" id="save-txt-btn" title="Save report as .txt" aria-label="Save report as .txt" class="icon-btn text-btn">.txt</button>
         <button type="button" id="save-md-btn" title="Save report as .md" aria-label="Save report as .md" class="icon-btn text-btn">.md</button>
         <button type="button" id="copy-btn" title="Copy report" aria-label="Copy report" class="icon-btn">
@@ -571,6 +572,7 @@
         </button>
       </div>
     </div>
+    <div id="report-files" hidden></div>
     <!-- biome-ignore lint/a11y/noNoninteractiveTabindex: the report scrolls, so it must be keyboard-focusable -->
     <!-- biome-ignore lint/a11y/useSemanticElements: role="region" makes the scrollable report an announced landmark -->
     <article id="report-output" class="report-rendered" tabindex="0" role="region" aria-labelledby="report-heading">

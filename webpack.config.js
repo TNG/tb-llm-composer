@@ -81,6 +81,7 @@ module.exports = (env, argv) => {
                 // Only the tracing build may write files; keep the permission out of every other build.
                 const manifest = JSON.parse(newContent);
                 manifest.permissions = [...new Set([...manifest.permissions, "downloads"])];
+                manifest.optional_permissions = manifest.optional_permissions?.filter((p) => p !== "downloads");
                 newContent = JSON.stringify(manifest, null, 2);
               }
               return newContent;

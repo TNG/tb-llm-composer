@@ -464,6 +464,81 @@ describe("The report popup", () => {
     });
   });
 
+  test("edits the report in place, uses the edit for copy and sends it with the next refinement", async () => {
+    await loadPopup(FOLDER_SEARCH);
+    const doc = reportsDom.window.document;
+    const editBtn = doc.getElementById("edit-btn") as HTMLButtonElement;
+    expect(editBtn.disabled).toBe(true);
+
+    await generateReportInPopup(doc, "make a report", "Model text");
+    editBtn.click();
+    const editor = doc.querySelector<HTMLTextAreaElement>("#report-output textarea.report-editor");
+    expect(editor?.value).toBe("Model text");
+    if (editor) editor.value = "My **edited** text";
+    editBtn.click();
+
+    expect(doc.querySelector("#report-output textarea")).toBeNull();
+    expect(doc.querySelector("#report-output strong")?.textContent).toBe("edited");
+    (doc.getElementById("copy-btn") as HTMLButtonElement).click();
+    await waitFor(() => expect(clipboardWriteMock).toHaveBeenCalledWith("My **edited** text"));
+
+    sendMessageMock.mockClear();
+    (doc.getElementById("prompt") as HTMLTextAreaElement).value = "shorten it";
+    (doc.getElementById("create-btn") as HTMLButtonElement).click();
+    expect(sendMessageMock).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "generate-report", editedReport: "My **edited** text" }),
+    );
+  });
+
+  test("Escape discards an in-place edit, and an unchanged report is not sent as edited", async () => {
+    await loadPopup(FOLDER_SEARCH);
+    const doc = reportsDom.window.document;
+    await generateReportInPopup(doc, "make a report", "Original");
+    (doc.getElementById("edit-btn") as HTMLButtonElement).click();
+    const editor = doc.querySelector<HTMLTextAreaElement>("textarea.report-editor") as HTMLTextAreaElement;
+    editor.value = "Changed";
+    editor.dispatchEvent(new reportsDom.window.KeyboardEvent("keydown", { key: "Escape" }));
+    expect(doc.getElementById("report-output")?.textContent).toContain("Original");
+
+    sendMessageMock.mockClear();
+    (doc.getElementById("prompt") as HTMLTextAreaElement).value = "again";
+    (doc.getElementById("create-btn") as HTMLButtonElement).click();
+    expect(sendMessageMock.mock.calls[0][0].editedReport).toBeUndefined();
+  });
+
+  test("lists files the model created and merges them across refinements", async () => {
+    await loadPopup(FOLDER_SEARCH);
+    const doc = reportsDom.window.document;
+    const files = doc.getElementById("report-files") as HTMLElement;
+    expect(files.hidden).toBe(true);
+
+    (doc.getElementById("prompt") as HTMLTextAreaElement).value = "export";
+    (doc.getElementById("create-btn") as HTMLButtonElement).click();
+    dispatchRuntimeMessage({
+      type: "report-result",
+      windowId: 123,
+      report: "R1",
+      files: [{ name: "a.csv", mimeType: "text/csv", content: "1" }],
+    });
+    await waitFor(() => expect(files.hidden).toBe(false));
+
+    (doc.getElementById("prompt") as HTMLTextAreaElement).value = "more";
+    (doc.getElementById("create-btn") as HTMLButtonElement).click();
+    dispatchRuntimeMessage({
+      type: "report-result",
+      windowId: 123,
+      report: "R2",
+      files: [{ name: "b.ics", mimeType: "text/calendar", content: "2" }],
+    });
+    await waitFor(() => {
+      const labels = [...files.querySelectorAll("button")].map((b) => b.textContent);
+      expect(labels).toEqual(["a.csv", "b.ics", "Save all"]);
+    });
+
+    (doc.getElementById("new-report-btn") as HTMLButtonElement).click();
+    await waitFor(() => expect(files.hidden).toBe(true));
+  });
+
   test("does not send a request when the prompt is empty", async () => {
     await loadPopup(FOLDER_SEARCH);
 

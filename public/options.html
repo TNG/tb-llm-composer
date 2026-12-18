@@ -884,6 +884,13 @@
             </label>
             <input type="number" id="report_max_attachment_kb" name="report max attachment kb" min="1" step="1" />
           </div>
+          <div class="form-group checkbox-row">
+            <input type="checkbox" id="report_file_output_enabled" name="report file output enabled" />
+            <label for="report_file_output_enabled">
+              Let reports create files
+              <span class="info-icon" title="Adds a create_file tool: the model can create text files (md, txt, csv, json, ics, html) next to the report. Nothing is written until you click Save in the report window; files go to llm-composer/&lt;date&gt;/ in your download folder. The first save asks for the downloads permission.">i</span>
+            </label>
+          </div>
         </div>
 
         <div class="settings-section">

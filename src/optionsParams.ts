@@ -92,6 +92,7 @@ export interface Options {
   reportAttachmentPdf: boolean; // send PDF attachments as files (needs an endpoint accepting file input)
   reportMaxAttachments: number; // attachments read per report run
   reportMaxAttachmentKb: number; // larger attachments are never read
+  reportFileOutputEnabled: boolean; // let reports create text files the user can save (create_file)
   confirmMovesBeforeApplying: boolean; // show a confirmation popup to review moves; if false, move automatically
   showAdvancedOptions: boolean; // the settings below only apply while this is on
   featureEndpoints: Partial<Record<LlmFeature, FeatureEndpointOverride>>;
@@ -137,6 +138,7 @@ export const DEFAULT_OPTIONS: Options = {
   reportAttachmentPdf: false,
   reportMaxAttachments: 10,
   reportMaxAttachmentKb: 5120,
+  reportFileOutputEnabled: false,
   confirmMovesBeforeApplying: true,
   showAdvancedOptions: false,
   featureEndpoints: {},

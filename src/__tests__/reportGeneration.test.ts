@@ -27,7 +27,13 @@ vi.mock("../optionsParams", async () => {
 });
 
 import { getPluginOptions } from "../optionsParams";
-import { continueReport, generateReport, type ReportRequest, rebuildSessionFromReport } from "../reportGeneration";
+import {
+  continueReport,
+  generateReport,
+  type ReportRequest,
+  rebuildSessionFromReport,
+  withEditedReport,
+} from "../reportGeneration";
 import type { ReportScope } from "../reportTools";
 
 const abortSignal = new AbortController().signal;
@@ -216,5 +222,18 @@ describe("reportGeneration", () => {
 
     const session = await generateReport(BASE_REQUEST, abortSignal);
     expect(session.report).toContain("<think>keep</think>");
+  });
+});
+
+describe("withEditedReport", () => {
+  test("appends the user's edited report as the current version", () => {
+    const session = { messages: [{ role: "assistant", content: "Model text" }] } as unknown as Parameters<
+      typeof withEditedReport
+    >[0];
+    expect(withEditedReport(session, undefined)).toBe(session);
+    const edited = withEditedReport(session, "My text");
+    expect(edited.messages).toHaveLength(2);
+    expect(edited.messages[1]).toMatchObject({ role: "user", content: expect.stringMatching(/edited.*\n\nMy text$/s) });
+    expect(session.messages).toHaveLength(1);
   });
 });

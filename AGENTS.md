@@ -90,6 +90,12 @@ src/
                              HTML as text; images/PDFs only when their options are on), the size limit and the per-run budget (text shares the body
                              char budget). Images/PDFs come back as a ToolResultWithParts; runAgenticLlm sends those parts in a user message after
                              the step's tool results (tool messages carry text only). Attachment content is labelled untrusted.
+  reportFiles.ts             create_file tool (only while `reportFileOutputEnabled`): text files (md/txt/csv/json/ics/html, sanitised names, size and
+                             count limits) collected per run into ReportSession.files. saveReportFiles() runs only on a click in the report or
+                             workflow results window: requests the optional `downloads` permission, then writes to <download folder>/llm-composer/<date>/.
+  reportEditor.ts            ReportEditor: in-place Markdown editing of a rendered report (Edit/Done toggle, Ctrl+Enter keeps, Esc discards).
+                             An edit in the report window is sent as `editedReport` with the next refinement (withEditedReport() tells the
+                             model); in workflow results it is stored back into the last run (saveEditedWorkflowReport()) for Refine….
   reportBodyCleanup.ts       Pure cleanReportBody(): normalises whitespace, drops <mailto:> duplicates and "-- " signatures, cuts quoted reply history (not for forwards) and reports quotedChars.
   reportHistory.ts           compactReportHistory(): once a report conversation exceeds ~60k chars, replaces old search/thread results (and, later, old bodies) with id/metadata stubs; re-calling the tool restores them from the cache.
   reports.ts                 Report window UI logic (public/reports.html): create/cancel, refine by continuing the agent conversation, "New report" to start over, account multi-select (defaults to the launch folder's account; several accounts lock the folder toggle to "All folders"; disabled with a single account; `reportIncludeLocalFolders` (default false) hides the Local Folders account, and "all listed" is then sent as an explicit `accountIds` list), folder picker limited to the selected account, copy/save txt|md, save/load reusable prompts.

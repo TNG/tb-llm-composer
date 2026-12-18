@@ -1,4 +1,5 @@
 import type { OrganiseResult } from "./emailOrganising";
+import type { ReportFile } from "./reportFiles";
 import type { ReportRequest } from "./reportGeneration";
 
 /**
@@ -91,6 +92,8 @@ export interface WorkflowReportOutcome {
   title: string;
   request: ReportRequest;
   report?: string;
+  /** Files the report created, saved only on the user's click. */
+  files?: ReportFile[];
   error?: string;
 }
 
@@ -130,6 +133,19 @@ export async function updateWorkflowRunTimes(workflowId: string, update: Workflo
 export async function getLastWorkflowResult(): Promise<WorkflowRunResult | undefined> {
   const stored = await browser.storage.local.get(LAST_RESULT_KEY);
   return stored?.[LAST_RESULT_KEY] as WorkflowRunResult | undefined;
+}
+
+/**
+ * Store the user's edit of one report of the last run, so copy/save and "Refine…" use it. Returns false
+ * when a newer run replaced that result meanwhile.
+ */
+export async function saveEditedWorkflowReport(runId: string, index: number, report: string): Promise<boolean> {
+  const result = await getLastWorkflowResult();
+  const entry = result?.runId === runId ? result.reports[index] : undefined;
+  if (!result || !entry?.report) return false;
+  entry.report = report;
+  await browser.storage.local.set({ [LAST_RESULT_KEY]: result });
+  return true;
 }
 
 const INDEX_KEY = "workflowIds";

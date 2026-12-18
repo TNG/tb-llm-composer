@@ -21,6 +21,7 @@
     "alarms",
     "messagesMove"
   ],
+  "optional_permissions": ["downloads"],
   "host_permissions": ["<all_urls>"],
   "icons": {
     "64": "icons/icon-64px.png",

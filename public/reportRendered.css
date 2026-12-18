@@ -1,5 +1,42 @@
 /* Rendered report markdown (see src/reportMarkdown.ts) and its email citation chips, shared by
    reports.html and workflowResults.html. Uses the theme variables both pages define in :root. */
+/* In-place editing (src/reportEditor.ts): the markdown fills the report's place. */
+.report-editor {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 240px;
+  height: 100%;
+  resize: vertical;
+  padding: 8px;
+  font: 12px / 1.45 monospace;
+  color: var(--fg);
+  background: var(--field-bg);
+  border: 1px solid var(--accent);
+  border-radius: 4px;
+}
+
+/* Files a report created (renderReportFiles in src/reportExport.ts). */
+.report-files {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 6px 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+.report-files button {
+  padding: 2px 8px;
+  font: inherit;
+  color: var(--fg);
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  cursor: pointer;
+}
+.report-files button:hover {
+  background: var(--hover-bg);
+}
 /* Rendered markdown: tighten the default UA block spacing for the compact popup. */
 .report-rendered h2,
 .report-rendered h3,

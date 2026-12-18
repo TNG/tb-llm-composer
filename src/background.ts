@@ -33,12 +33,14 @@ import { notifyOnError, timedNotification } from "./notifications";
 import { getPluginOptions } from "./optionsParams";
 import { deleteFromOriginalTabCache, migrateLegacyTabCache, storeOriginalReplyText } from "./originalTabConversation";
 import { createPopupWindow, extensionPageUrl } from "./popupSize";
+import type { ReportFile } from "./reportFiles";
 import {
   continueReport,
   continueReportWithoutSearch,
   generateReport,
   type ReportRequest,
   rebuildSessionFromReport,
+  withEditedReport,
 } from "./reportGeneration";
 import type { ReportScope } from "./reportTools";
 import { sessionStore, takeStored } from "./sessionStore";
@@ -612,6 +614,7 @@ async function runReport(
   continueConversation: boolean,
   noSearch: boolean,
   currentReport?: string,
+  editedReport?: string,
 ): Promise<void> {
   // Cancel any previous run for this window before starting a new one.
   reportAbortControllers.get(windowId)?.abort(new DOMException("Superseded by a new report", "AbortError"));
@@ -627,11 +630,13 @@ async function runReport(
     // This event page can be suspended between runs, dropping the in-memory conversation. When that
     // happens the popup still holds the report text, so rebuild a session from it rather than silently
     // restarting a full agentic search — which would ignore the report the user asked us to refine.
-    const existing =
-      reportSessions.get(windowId) ??
-      (continueConversation && currentReport?.trim()
+    const stored = reportSessions.get(windowId);
+    // A rebuilt session already ends with the displayed (edited) text; a stored one learns about the edit.
+    const existing = stored
+      ? withEditedReport(stored, editedReport)
+      : continueConversation && currentReport?.trim()
         ? await rebuildSessionFromReport(request, currentReport)
-        : undefined);
+        : undefined;
     let session: Awaited<ReturnType<typeof generateReport>>;
     if (continueConversation && existing) {
       // "Refine without search" rewrites the existing report via a plain chat (no tools); the normal
@@ -644,7 +649,7 @@ async function runReport(
     }
     // Persist the conversation so the next refinement continues it.
     reportSessions.set(windowId, { messages: session.messages, scope: session.scope });
-    postReportResult(windowId, { report: session.report });
+    postReportResult(windowId, { report: session.report, files: session.files });
   } catch (e) {
     if ((e as Error).name === "AbortError") {
       postReportResult(windowId, { error: "Report generation was cancelled." });
@@ -665,7 +670,7 @@ async function runReport(
  * (potentially minutes-long) run risks it being torn down mid-generation ("Actor 'Conduits'
  * destroyed…"), which would hang the popup; this decouples the result from that channel's lifetime.
  */
-function postReportResult(windowId: number, payload: { report?: string; error?: string }): void {
+function postReportResult(windowId: number, payload: { report?: string; files?: ReportFile[]; error?: string }): void {
   void browser.runtime.sendMessage({ type: "report-result", windowId, ...payload }).catch(() => {});
 }
 
@@ -705,6 +710,8 @@ type RuntimeRequestMessage =
       noSearch?: boolean;
       /** The report currently shown in the popup, used to rebuild a session lost to a suspend. */
       currentReport?: string;
+      /** Set when the user edited the report since the model wrote it: the version to refine. */
+      editedReport?: string;
     }
   | { type: "cancel-report"; windowId: number }
   | { type: "reset-report"; windowId: number }
@@ -781,6 +788,7 @@ browser.runtime.onMessage.addListener((message: unknown) => {
         message.continueConversation ?? false,
         message.noSearch ?? false,
         message.currentReport,
+        message.editedReport,
       );
       return Promise.resolve({ ok: true });
 
