@@ -84,6 +84,31 @@ describe("The llmActionClickHandler", () => {
     });
   });
 
+  test("writes the generated email as HTML when the composer is in HTML mode", async () => {
+    mockBrowser({ signature: "Jane & co", isPlainText: false });
+    (sendContentToLlm as unknown as MockInstance).mockResolvedValue(getTestResponse());
+
+    await llmActionClickHandler(MOCK_TAB, compose);
+
+    expect(browser.compose.setComposeDetails).toHaveBeenCalledWith(MOCK_TAB_ID, {
+      body: `<p>${MOCK_RESPONSE_LLM_TEXT}</p><p>--<br>Jane &amp; co</p>`,
+    });
+  });
+
+  test("keeps an HTML reply's quote as HTML below the generated email", async () => {
+    const quoteHtml = "<blockquote>Hi <b>there</b></blockquote>";
+    mockBrowser({ body: `<html><body>${quoteHtml}</body></html>`, isPlainText: false, composeDetailsType: "reply" });
+    await updateOriginalTabCache(MOCK_TAB_ID, "Hi there", "MOCK_IDENTITY_ID", quoteHtml);
+    (sendContentToLlm as unknown as MockInstance).mockResolvedValue(getTestResponse());
+
+    await llmActionClickHandler(MOCK_TAB, compose);
+
+    expect(browser.compose.setComposeDetails).toHaveBeenCalledWith(MOCK_TAB_ID, {
+      body: `<p>${MOCK_RESPONSE_LLM_TEXT}</p>${quoteHtml}`,
+    });
+    await deleteFromOriginalTabCache(MOCK_TAB_ID);
+  });
+
   test("calls compose with a plain-text version of an HTML signature", async () => {
     mockBrowser({ signature: "<b>Jane</b><br>ACME" });
     vi.mocked(browser.identities.get).mockReturnValue({
@@ -356,6 +381,20 @@ describe("writeSummaryAnswer", () => {
       plainTextBody: "Say yes\n\n> quoted conversation",
     });
     expect(deleteSummary).toHaveBeenCalledWith("key");
+    await waitFor(() => expect(sendContentToLlm).toHaveBeenCalled());
+  });
+
+  test("prepends the instructions to an HTML body, keeping it as HTML", async () => {
+    mockBrowser({ body: "<html><body><blockquote>quoted</blockquote></body></html>", isPlainText: false });
+    browser.tabs.get = vi.fn().mockResolvedValue(MOCK_TAB);
+    (loadSummary as unknown as MockInstance).mockResolvedValue({ tabId: MOCK_TAB_ID, summary: "s", openPoints: [] });
+    (sendContentToLlm as unknown as MockInstance).mockResolvedValue(getTestResponse());
+
+    await writeSummaryAnswer("key", "Say <yes>");
+
+    expect(browser.compose.setComposeDetails).toHaveBeenCalledWith(MOCK_TAB_ID, {
+      body: "<p>Say &lt;yes&gt;</p><blockquote>quoted</blockquote>",
+    });
     await waitFor(() => expect(sendContentToLlm).toHaveBeenCalled());
   });
 

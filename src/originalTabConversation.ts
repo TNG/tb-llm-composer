@@ -1,4 +1,5 @@
 import { getPlainTextSignature, replaceSignature } from "./emailHelpers";
+import { getHtmlBodyContent, stripHtml } from "./utils";
 
 import Tab = browser.tabs.Tab;
 
@@ -8,6 +9,8 @@ const cacheName = "ORIGINAL_TAB_CONVERSATION";
 export interface CachedReply {
   content: string;
   identityId?: string;
+  /** The quote's HTML (contents of <body>), when the composer is in HTML mode. */
+  html?: string;
 }
 
 export async function getOriginalTabConversationCacheContent(): Promise<{
@@ -33,6 +36,11 @@ export async function getOriginalTabConversation(tabId: number): Promise<string 
  * `identity`'s. The cache is filled when the composer opens, so switching the From identity afterwards
  * would otherwise write the previous identity's signature back into the reply.
  */
+/** The HTML of a reply's quote as cached when its HTML composer opened. */
+export async function getOriginalTabReplyHtml(tabId: number): Promise<string | undefined> {
+  return (await getCachedReply(tabId))?.html;
+}
+
 export async function getOriginalTabConversationForIdentity(
   tabId: number,
   identity: browser.identities.MailIdentity,
@@ -49,10 +57,15 @@ export async function getOriginalTabConversationForIdentity(
   return replaceSignature(cached.content, openedSignature, getPlainTextSignature(identity));
 }
 
-export async function updateOriginalTabCache(tabId: number, content: string, identityId?: string): Promise<void> {
+export async function updateOriginalTabCache(
+  tabId: number,
+  content: string,
+  identityId?: string,
+  html?: string,
+): Promise<void> {
   const cache = await getOriginalTabConversationCacheContent();
   console.log("LLM-CONVO-CACHE: Adding content for tab", tabId);
-  cache[tabId] = { content, identityId };
+  cache[tabId] = { content, identityId, html };
   await browser.storage.local.set({ [cacheName]: cache });
 }
 
@@ -71,14 +84,15 @@ export async function clearOriginalTabCache(): Promise<void> {
 export async function storeOriginalReplyText(tab: Tab): Promise<void> {
   if (tab.id) {
     const tabDetails = await browser.compose.getComposeDetails(tab.id);
-    if (!tabDetails.isPlainText) {
-      throw new Error("HTML mails are not supported");
-    }
+    if (tabDetails.type !== "reply") return;
 
-    const trimmedContent = tabDetails.plainTextBody?.trim() || "";
-
-    if (tabDetails.type === "reply" && tabDetails.plainTextBody) {
-      await updateOriginalTabCache(tab.id, trimmedContent, tabDetails.identityId);
+    if (tabDetails.isPlainText) {
+      if (tabDetails.plainTextBody) {
+        await updateOriginalTabCache(tab.id, tabDetails.plainTextBody.trim(), tabDetails.identityId);
+      }
+    } else if (tabDetails.body) {
+      const html = getHtmlBodyContent(tabDetails.body);
+      await updateOriginalTabCache(tab.id, stripHtml(html), tabDetails.identityId, html);
     }
   }
 }

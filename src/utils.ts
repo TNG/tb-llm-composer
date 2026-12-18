@@ -38,6 +38,26 @@ export function stripHtml(html: string): string {
     .trim();
 }
 
+/** The contents of a full HTML document's <body> (compose bodies are whole documents), or `html` itself. */
+export function getHtmlBodyContent(html: string): string {
+  return html.match(/<body[^>]*>([\s\S]*)<\/body>/i)?.[1] ?? html;
+}
+
+/** Escape plain text and turn its line breaks into HTML, for writing into an HTML composer. */
+export function plainTextToHtml(text: string): string {
+  const escaped = text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+  return `<p>${escaped
+    .replace(/\r\n/g, "\n")
+    .split(/\n{2,}/)
+    .join("</p><p>")
+    .replace(/\n/g, "<br>")}</p>`;
+}
+
 export const HOUR_MS = 60 * 60 * 1000;
 export const DAY_MS = 24 * HOUR_MS;
 

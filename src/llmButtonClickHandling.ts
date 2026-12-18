@@ -15,7 +15,11 @@ import {
   shouldStripThinkTag,
   type ThinkTagFeature,
 } from "./optionsParams";
-import { getOriginalTabConversation, getOriginalTabConversationForIdentity } from "./originalTabConversation";
+import {
+  getOriginalTabConversation,
+  getOriginalTabConversationForIdentity,
+  getOriginalTabReplyHtml,
+} from "./originalTabConversation";
 import {
   getEmailGenerationContext,
   getEmailGenerationPrompt,
@@ -26,7 +30,7 @@ import {
 import { getSentMessages } from "./retrieveSentContext";
 import { parseSummaryResponse } from "./summary";
 import { deleteSummary, loadSummary, openSummaryWindow } from "./summaryWindow";
-import { stripHtml } from "./utils";
+import { getHtmlBodyContent, plainTextToHtml } from "./utils";
 
 import Tab = browser.tabs.Tab;
 
@@ -192,16 +196,38 @@ async function handleComposeSuccessResponse(tabId: number, response: LlmTextComp
   const identity = await getComposeIdentity(tabDetails);
   const signature = getPlainTextSignature(identity);
 
-  const originalContent = await getOriginalTabConversationForIdentity(tabId, identity);
   const cleanedUpGeneratedEmail = await getCleanedUpGeneratedEmail(response, signature, options);
+  // An HTML reply keeps its quote as HTML, so its formatting (blockquote, links) survives.
+  const originalHtml = tabDetails.isPlainText ? undefined : await getOriginalTabReplyHtml(tabId);
+  if (originalHtml !== undefined) {
+    await setComposeBodyText(tabId, tabDetails, cleanedUpGeneratedEmail, originalHtml);
+    return;
+  }
+
+  const originalContent = await getOriginalTabConversationForIdentity(tabId, identity);
   const fullEmail =
     cleanedUpGeneratedEmail +
     `${originalContent ? `\n\n${originalContent}` : ""}` +
     `${!originalContent && signature ? `\n\n--\n${signature}` : ""}`;
 
-  await browser.compose.setComposeDetails(tabId, {
-    plainTextBody: fullEmail,
-  });
+  await setComposeBodyText(tabId, tabDetails, fullEmail);
+}
+
+/**
+ * Thunderbird ignores `plainTextBody` in an HTML composer (and `body` in a plain text one), and
+ * whether a composer is HTML depends on the identity's settings, so write the matching field.
+ * `htmlTail` is appended as-is below the text in an HTML composer.
+ */
+async function setComposeBodyText(
+  tabId: number,
+  tabDetails: browser.compose.ComposeDetails,
+  text: string,
+  htmlTail = "",
+) {
+  await browser.compose.setComposeDetails(
+    tabId,
+    tabDetails.isPlainText ? { plainTextBody: text } : { body: `${plainTextToHtml(text)}${htmlTail}` },
+  );
 }
 
 function maybeStripThinkTag(content: string, options: Options, feature: ThinkTagFeature): string {
@@ -270,10 +296,11 @@ export async function writeSummaryAnswer(
 
   if (instructions.trim()) {
     const details = await browser.compose.getComposeDetails(summary.tabId);
-    const currentBody = details.isPlainText ? (details.plainTextBody ?? "") : stripHtml(details.body ?? "");
-    await browser.compose.setComposeDetails(summary.tabId, {
-      plainTextBody: `${instructions.trim()}\n\n${currentBody.replace(/^\s+/, "")}`,
-    });
+    // Keep an HTML body as HTML below the instructions, so its quote formatting survives.
+    const text = details.isPlainText
+      ? `${instructions.trim()}\n\n${(details.plainTextBody ?? "").replace(/^\s+/, "")}`
+      : instructions.trim();
+    await setComposeBodyText(summary.tabId, details, text, getHtmlBodyContent(details.body ?? ""));
   }
   await deleteSummary(summaryKey);
   // Detached: the popup closes right away while the composer shows the usual busy state. Keep the

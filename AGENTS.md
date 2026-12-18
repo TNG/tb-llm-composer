@@ -60,7 +60,8 @@ src/
   optionsParams.ts           Option/parameter types, DEFAULT_OPTIONS (incl. default system prompts), getPluginOptions() (reads browser.storage.sync), getEndpointSettings(options, feature) and getAdvancedPrompt() — advanced settings only apply while showAdvancedOptions is on.
 
   llmButtonClickHandling.ts  compose()/summarize()/cancel() flows; per-tab request state (AllRequestsStatus); think-tag stripping;
-                             writes results via browser.compose.setComposeDetails.
+                             writes results via browser.compose.setComposeDetails — `body` (text converted to HTML) in an HTML
+                             composer, `plainTextBody` otherwise; Thunderbird silently ignores the other field.
   llmConnection.ts           sendContentToLlm()/callLlmApi(); runAgenticLlm() tool-calling loop; fetch to LLM endpoint;
                              request/response + tool (LlmToolDefinition/LlmToolHandler) types; abort + timeout.
   summary.ts                 Pure summary types + parseSummaryResponse() (JSON {summary, openPoints[single|multi|text]}, plain-text fallback)
@@ -110,11 +111,11 @@ src/
 
   menu.ts                    Native menu entries for the compose_action (compose/summarize) and toolbar action (organise/report) menus + shortcut labels.
   retrieveSentContext.ts     Gets recent sent mail to a recipient (writing style context).
-  originalTabConversation.ts Caches reply quote per tab (with the identity it was opened as) in browser.storage.local.
+  originalTabConversation.ts Caches reply quote per tab (with the identity it was opened as, and its HTML for HTML composers) in browser.storage.local.
   emailHelpers.ts            MIME text extraction; first-recipient address helper.
   keepAlive.ts               Alarm-based keep-alive to prevent MV3 suspension during long LLM calls (~90s idle threshold).
   notifications.ts           timedNotification() + notifyOnError() wrapper.
-  utils.ts                   stripHtml(), getInputElement() helper.
+  utils.ts                   stripHtml(), plainTextToHtml(), getHtmlBodyContent(), getInputElement() helpers.
   thunderbird-alarms.d.ts    Ambient types for alarms API.
   __tests__/                 Vitest specs + setupVitest.ts + testUtils.ts.
 

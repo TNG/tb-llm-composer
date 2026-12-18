@@ -112,6 +112,24 @@ describe("The storeOriginalReplyTextAndSummarize", () => {
     });
   });
 
+  test("stores an HTML reply's quote as text and as the HTML of its body", async () => {
+    mockBrowser({
+      body: '<html><head><meta charset="UTF-8"></head><body><blockquote>Previous <b>Conversation</b></blockquote></body></html>',
+      isPlainText: false,
+      composeDetailsType: "reply",
+    });
+
+    await storeOriginalReplyText(testTab);
+
+    expect(await getOriginalTabConversationCacheContent()).toEqual({
+      [testTab.id as number]: {
+        content: "Previous Conversation",
+        identityId: "MOCK_IDENTITY_ID",
+        html: "<blockquote>Previous <b>Conversation</b></blockquote>",
+      },
+    });
+  });
+
   describe("getOriginalTabConversationForIdentity", () => {
     const quote = (sig: string) => `-- 
 ${sig}
