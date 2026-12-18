@@ -46,8 +46,8 @@ import {
   createFolderPathResolver,
   getActiveMailFolder,
   getAllFolderPaths,
-  organiseCurrentFolder,
-  planOrganiseCurrentFolder,
+  organiseFolder,
+  planOrganiseFolder,
   resolveFolderPath,
 } from "../emailOrganising";
 
@@ -94,7 +94,7 @@ describe("emailOrganising", () => {
       },
     } as unknown as typeof browser;
 
-    await organiseCurrentFolder(new AbortController().signal);
+    await organiseFolder(await getActiveMailFolder(), new AbortController().signal);
 
     expect(messagesList).toHaveBeenCalledTimes(1);
     expect(messagesList).toHaveBeenCalledWith("folder-id");
@@ -138,7 +138,7 @@ describe("emailOrganising", () => {
       },
     } as unknown as typeof browser;
 
-    await organiseCurrentFolder(new AbortController().signal);
+    await organiseFolder(await getActiveMailFolder(), new AbortController().signal);
 
     expect(messagesList).toHaveBeenCalledTimes(2);
     expect(messagesList).toHaveBeenNthCalledWith(1, "folder-id");
@@ -197,7 +197,7 @@ describe("emailOrganising", () => {
       },
     } as unknown as typeof browser;
 
-    await organiseCurrentFolder(new AbortController().signal);
+    await organiseFolder(await getActiveMailFolder(), new AbortController().signal);
 
     expect(messagesMove).toHaveBeenCalledTimes(2);
     expect(messagesMove).toHaveBeenNthCalledWith(1, [15], "target-id");
@@ -266,7 +266,7 @@ describe("emailOrganising", () => {
       },
     } as unknown as typeof browser;
 
-    await organiseCurrentFolder(new AbortController().signal);
+    await organiseFolder(await getActiveMailFolder(), new AbortController().signal);
 
     // Both emails target the same folder, so they are moved together in a single API call.
     expect(messagesMove).toHaveBeenCalledTimes(1);
@@ -324,7 +324,7 @@ describe("emailOrganising", () => {
       },
     } as unknown as typeof browser;
 
-    await organiseCurrentFolder(new AbortController().signal);
+    await organiseFolder(await getActiveMailFolder(), new AbortController().signal);
 
     expect(sendContentToLlmMock).toHaveBeenCalledTimes(2);
     expect(messagesMove).toHaveBeenCalledTimes(1);
@@ -378,7 +378,7 @@ describe("emailOrganising", () => {
       },
     } as unknown as typeof browser;
 
-    await organiseCurrentFolder(new AbortController().signal);
+    await organiseFolder(await getActiveMailFolder(), new AbortController().signal);
 
     expect(messagesMove).not.toHaveBeenCalled();
     expect(timedNotificationMock).toHaveBeenCalledWith(
@@ -431,7 +431,7 @@ describe("emailOrganising", () => {
       },
     } as unknown as typeof browser;
 
-    await organiseCurrentFolder(new AbortController().signal);
+    await organiseFolder(await getActiveMailFolder(), new AbortController().signal);
 
     // The email stays put; the absent error clause shows it was not counted as a failed move either.
     expect(messagesMove).not.toHaveBeenCalled();
@@ -500,7 +500,7 @@ describe("emailOrganising", () => {
 
     buildMultiMessageBrowser(16, messagesMove);
 
-    await organiseCurrentFolder(new AbortController().signal);
+    await organiseFolder(await getActiveMailFolder(), new AbortController().signal);
 
     expect(sendContentToLlmMock).toHaveBeenCalledTimes(2);
     expect(messagesMove).toHaveBeenCalledWith([1], "target-id");
@@ -531,7 +531,7 @@ describe("emailOrganising", () => {
       }
     });
 
-    await organiseCurrentFolder(controller.signal, progress);
+    await organiseFolder(await getActiveMailFolder(), controller.signal, progress);
 
     // Only the first chunk's classification ran; the first chunk's message moved.
     expect(sendContentToLlmMock).toHaveBeenCalledTimes(1);
@@ -599,7 +599,7 @@ describe("emailOrganising", () => {
       choices: [{ message: { role: "system", content: '{"classifications":[{"id":2,"folder":1}]}' } }],
     });
 
-    const result = await organiseCurrentFolder(new AbortController().signal);
+    const result = await organiseFolder(await getActiveMailFolder(), new AbortController().signal);
 
     // The newsletter was moved by the pre-filter, before any LLM call.
     expect(messagesMove).toHaveBeenNthCalledWith(1, [1], "news-id");
@@ -626,7 +626,7 @@ describe("emailOrganising", () => {
       choices: [{ message: { role: "system", content: '{"classifications":[{"id":2,"folder":null}]}' } }],
     });
 
-    const result = await organiseCurrentFolder(new AbortController().signal);
+    const result = await organiseFolder(await getActiveMailFolder(), new AbortController().signal);
 
     expect(messagesMove).not.toHaveBeenCalled();
     expect(sendContentToLlmMock.mock.calls[0][0][1].content).not.toContain("Weekly digest");
@@ -650,7 +650,7 @@ describe("emailOrganising", () => {
       choices: [{ message: { role: "system", content: '{"classifications":[{"id":2,"folder":1}]}' } }],
     });
 
-    const plan = await planOrganiseCurrentFolder(new AbortController().signal);
+    const plan = await planOrganiseFolder(await getActiveMailFolder(), new AbortController().signal);
 
     // Nothing may move before the user confirms — not even a deterministic pre-filter match.
     expect(messagesMove).not.toHaveBeenCalled();
@@ -675,7 +675,7 @@ describe("emailOrganising", () => {
     };
     stubBrowserWithTwoMessages(vi.fn());
 
-    await expect(organiseCurrentFolder(new AbortController().signal)).rejects.toThrow(
+    await expect(organiseFolder(await getActiveMailFolder(), new AbortController().signal)).rejects.toThrow(
       /Could not find these folder paths: \/nope/,
     );
     expect(sendContentToLlmMock).not.toHaveBeenCalled();

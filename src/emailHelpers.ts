@@ -1,6 +1,6 @@
 import MessagePart = browser.messages.MessagePart;
 
-import { stripHtml } from "./utils";
+import { htmlToPlainText } from "./utils";
 
 const emailRegex = /<([^<>]+)>/;
 
@@ -56,9 +56,7 @@ export function getPlainTextSignature(identity: browser.identities.MailIdentity)
   const raw = identity.signature;
   if (!raw?.trim()) return undefined;
   if (identity.signatureIsPlainText !== false) return raw;
-  // Keep the signature's line structure: block ends and <br> become newlines before tags are dropped.
-  const text = stripHtml(raw.replace(/<br\s*\/?>/gi, "\n").replace(/<\/(p|div|li|tr|h[1-6])>/gi, "\n"));
-  return text || undefined;
+  return htmlToPlainText(raw) || undefined;
 }
 
 /**

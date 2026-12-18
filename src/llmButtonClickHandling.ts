@@ -297,10 +297,12 @@ export async function writeSummaryAnswer(
   if (instructions.trim()) {
     const details = await browser.compose.getComposeDetails(summary.tabId);
     // Keep an HTML body as HTML below the instructions, so its quote formatting survives.
-    const text = details.isPlainText
-      ? `${instructions.trim()}\n\n${(details.plainTextBody ?? "").replace(/^\s+/, "")}`
-      : instructions.trim();
-    await setComposeBodyText(summary.tabId, details, text, getHtmlBodyContent(details.body ?? ""));
+    await browser.compose.setComposeDetails(
+      summary.tabId,
+      details.isPlainText
+        ? { plainTextBody: `${instructions.trim()}\n\n${(details.plainTextBody ?? "").replace(/^\s+/, "")}` }
+        : { body: `${plainTextToHtml(instructions.trim())}${getHtmlBodyContent(details.body ?? "")}` },
+    );
   }
   await deleteSummary(summaryKey);
   // Detached: the popup closes right away while the composer shows the usual busy state. Keep the

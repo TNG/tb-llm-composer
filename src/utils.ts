@@ -24,6 +24,7 @@ export function stripThinkTags(text: string): string {
 
 export function stripHtml(html: string): string {
   return html
+    .replace(/<(head|style|script)\b[^>]*>[\s\S]*?<\/\1>/gi, "") // drop content that is not text
     .replace(/<[^>]*>/g, " ") // replace tags with a space to avoid word-merging
     .replace(/&nbsp;/g, " ")
     .replace(/&amp;/g, "&")
@@ -56,6 +57,11 @@ export function plainTextToHtml(text: string): string {
     .split(/\n{2,}/)
     .join("</p><p>")
     .replace(/\n/g, "<br>")}</p>`;
+}
+
+/** HTML as plain text, keeping its line structure: <br> and block ends become newlines. */
+export function htmlToPlainText(html: string): string {
+  return stripHtml(html.replace(/<br\s*\/?>/gi, "\n").replace(/<\/(p|div|li|tr|h[1-6])>/gi, "\n"));
 }
 
 export const HOUR_MS = 60 * 60 * 1000;

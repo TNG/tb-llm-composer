@@ -98,7 +98,7 @@ describe("The llmActionClickHandler", () => {
   test("keeps an HTML reply's quote as HTML below the generated email", async () => {
     const quoteHtml = "<blockquote>Hi <b>there</b></blockquote>";
     mockBrowser({ body: `<html><body>${quoteHtml}</body></html>`, isPlainText: false, composeDetailsType: "reply" });
-    await updateOriginalTabCache(MOCK_TAB_ID, "Hi there", "MOCK_IDENTITY_ID", quoteHtml);
+    await updateOriginalTabCache(MOCK_TAB_ID, { html: quoteHtml, identityId: "MOCK_IDENTITY_ID" });
     (sendContentToLlm as unknown as MockInstance).mockResolvedValue(getTestResponse());
 
     await llmActionClickHandler(MOCK_TAB, compose);
@@ -134,7 +134,7 @@ describe("The llmActionClickHandler", () => {
       composeDetailsType: "reply",
       otherIdentities: [{ id: "other-identity", signature: "Old Sig" }],
     });
-    await updateOriginalTabCache(MOCK_TAB_ID, cachedQuote("Old Sig"), "other-identity");
+    await updateOriginalTabCache(MOCK_TAB_ID, { content: cachedQuote("Old Sig"), identityId: "other-identity" });
     (sendContentToLlm as unknown as MockInstance).mockResolvedValue(getTestResponse());
 
     try {

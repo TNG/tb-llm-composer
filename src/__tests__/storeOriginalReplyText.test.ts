@@ -1,5 +1,6 @@
 import {
   clearOriginalTabCache,
+  getOriginalTabConversation,
   getOriginalTabConversationCacheContent,
   getOriginalTabConversationForIdentity,
   storeOriginalReplyText,
@@ -122,9 +123,9 @@ describe("The storeOriginalReplyTextAndSummarize", () => {
     });
   });
 
-  test("stores an HTML reply's quote as text and as the HTML of its body", async () => {
+  test("stores an HTML reply's quote as the HTML of its body, and reads it back as text", async () => {
     mockBrowser({
-      body: '<html><head><meta charset="UTF-8"></head><body><blockquote>Previous <b>Conversation</b></blockquote></body></html>',
+      body: '<html><head><meta charset="UTF-8"></head><body><blockquote><p>Previous <b>Conversation</b></p><p>Bye</p></blockquote></body></html>',
       isPlainText: false,
       composeDetailsType: "reply",
     });
@@ -133,11 +134,11 @@ describe("The storeOriginalReplyTextAndSummarize", () => {
 
     expect(await getOriginalTabConversationCacheContent()).toEqual({
       [testTab.id as number]: {
-        content: "Previous Conversation",
         identityId: "MOCK_IDENTITY_ID",
-        html: "<blockquote>Previous <b>Conversation</b></blockquote>",
+        html: "<blockquote><p>Previous <b>Conversation</b></p><p>Bye</p></blockquote>",
       },
     });
+    expect(await getOriginalTabConversation(testTab.id as number)).toBe("Previous Conversation\nBye");
   });
 
   describe("getOriginalTabConversationForIdentity", () => {
@@ -158,7 +159,7 @@ On Monday Bob wrote:
           { id: "opened", signature: "Old Sig" },
         ],
       });
-      await updateOriginalTabCache(testTab.id as number, quote("Old Sig"), "opened");
+      await updateOriginalTabCache(testTab.id as number, { content: quote("Old Sig"), identityId: "opened" });
 
       expect(await getOriginalTabConversationForIdentity(testTab.id as number, current)).toBe(quote("New Sig"));
     });

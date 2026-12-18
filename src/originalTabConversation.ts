@@ -1,34 +1,43 @@
 import { getPlainTextSignature, replaceSignature } from "./emailHelpers";
-import { getHtmlBodyContent, stripHtml } from "./utils";
+import { getHtmlBodyContent, htmlToPlainText } from "./utils";
 
 import Tab = browser.tabs.Tab;
 
 const cacheName = "ORIGINAL_TAB_CONVERSATION";
 
-/** A reply's quote as cached when its composer opened, with the identity it was opened as. */
+/**
+ * A reply's quote as cached when its composer opened, with the identity it was opened as: `content` for
+ * a plain text composer, `html` (the contents of <body>) for an HTML one.
+ */
 export interface CachedReply {
-  content: string;
-  identityId?: string;
-  /** The quote's HTML (contents of <body>), when the composer is in HTML mode. */
+  content?: string;
   html?: string;
+  identityId?: string;
 }
 
 export async function getOriginalTabConversationCacheContent(): Promise<{
-  [key: number]: CachedReply;
+  [key: number]: CachedReply | string;
 }> {
   const rawCache = await browser.storage.local.get(cacheName);
   return rawCache[cacheName] || {};
 }
 
-async function getCachedReply(tabId: number): Promise<CachedReply | undefined> {
+/** The cached entry for `tabId`, with its quote as text (derived from the HTML for HTML composers). */
+async function getCachedReply(tabId: number): Promise<(CachedReply & { content: string }) | undefined> {
   console.log("LLM-CONVO-CACHE: Retrieving original convo for tab", tabId);
-  const entry: CachedReply | string | undefined = (await getOriginalTabConversationCacheContent())[tabId];
+  const entry = (await getOriginalTabConversationCacheContent())[tabId];
   // Entries cached by earlier versions are the bare quote, without the identity.
-  return typeof entry === "string" ? { content: entry } : entry;
+  if (typeof entry === "string") return { content: entry };
+  return entry && { ...entry, content: entry.content ?? htmlToPlainText(entry.html ?? "") };
 }
 
 export async function getOriginalTabConversation(tabId: number): Promise<string | undefined> {
   return (await getCachedReply(tabId))?.content;
+}
+
+/** The HTML of a reply's quote as cached when its HTML composer opened. */
+export async function getOriginalTabReplyHtml(tabId: number): Promise<string | undefined> {
+  return (await getCachedReply(tabId))?.html;
 }
 
 /**
@@ -36,11 +45,6 @@ export async function getOriginalTabConversation(tabId: number): Promise<string 
  * `identity`'s. The cache is filled when the composer opens, so switching the From identity afterwards
  * would otherwise write the previous identity's signature back into the reply.
  */
-/** The HTML of a reply's quote as cached when its HTML composer opened. */
-export async function getOriginalTabReplyHtml(tabId: number): Promise<string | undefined> {
-  return (await getCachedReply(tabId))?.html;
-}
-
 export async function getOriginalTabConversationForIdentity(
   tabId: number,
   identity: browser.identities.MailIdentity,
@@ -57,15 +61,10 @@ export async function getOriginalTabConversationForIdentity(
   return replaceSignature(cached.content, openedSignature, getPlainTextSignature(identity));
 }
 
-export async function updateOriginalTabCache(
-  tabId: number,
-  content: string,
-  identityId?: string,
-  html?: string,
-): Promise<void> {
+export async function updateOriginalTabCache(tabId: number, reply: CachedReply): Promise<void> {
   const cache = await getOriginalTabConversationCacheContent();
   console.log("LLM-CONVO-CACHE: Adding content for tab", tabId);
-  cache[tabId] = { content, identityId, html };
+  cache[tabId] = reply;
   await browser.storage.local.set({ [cacheName]: cache });
 }
 
@@ -87,13 +86,13 @@ export async function storeOriginalReplyText(tab: Tab): Promise<void> {
     // A forward's inline message is kept below the generated text just like a reply's quote.
     if (tabDetails.type !== "reply" && tabDetails.type !== "forward") return;
 
+    const { identityId } = tabDetails;
     if (tabDetails.isPlainText) {
       if (tabDetails.plainTextBody) {
-        await updateOriginalTabCache(tab.id, tabDetails.plainTextBody.trim(), tabDetails.identityId);
+        await updateOriginalTabCache(tab.id, { content: tabDetails.plainTextBody.trim(), identityId });
       }
     } else if (tabDetails.body) {
-      const html = getHtmlBodyContent(tabDetails.body);
-      await updateOriginalTabCache(tab.id, stripHtml(html), tabDetails.identityId, html);
+      await updateOriginalTabCache(tab.id, { html: getHtmlBodyContent(tabDetails.body), identityId });
     }
   }
 }

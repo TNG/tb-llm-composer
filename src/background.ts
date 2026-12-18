@@ -10,8 +10,8 @@ import {
   type OrganisePlan,
   type OrganisePlanEntry,
   type OrganiseResult,
-  organiseCurrentFolder,
-  planOrganiseCurrentFolder,
+  organiseFolder,
+  planOrganiseFolder,
 } from "./emailOrganising";
 import { handleKeepAliveAlarm } from "./keepAlive";
 import { executeLlmAction, type LlmPluginAction, writeSummaryAnswer } from "./llmButtonClickHandling";
@@ -69,7 +69,7 @@ import OnClickData = browser.menus.OnClickData;
 browser.commands.onCommand.addListener((command: string, tab: Tab) => {
   // The toolbar-action commands aren't compose actions; route them to their handlers.
   if (command === "organise-folder") return void toggleOrganiseFolder(tab?.windowId);
-  if (command === "create-report") return void openReportWindow(undefined, tab?.windowId);
+  if (command === "create-report") return void openReportWindow({ windowId: tab?.windowId });
   return void executeLlmAction(command as LlmPluginAction, tab);
 });
 
@@ -99,7 +99,7 @@ browser.menus.onClicked.addListener((info: OnClickData, tab?: Tab) => {
   // "organise-folder" starts a run; the cancel entry (shown while a job is in progress) aborts it.
   if (menuItemId === "organise-folder") return void toggleOrganiseFolder(tab?.windowId);
   if (menuItemId === cancelJobMenuEntry.id) return void cancelRunningJob();
-  if (menuItemId === "create-report") return void openReportWindow(undefined, tab?.windowId);
+  if (menuItemId === "create-report") return void openReportWindow({ windowId: tab?.windowId });
   if (menuItemId.startsWith(RUN_WORKFLOW_MENU_PREFIX)) {
     return void runWorkflow(menuItemId.slice(RUN_WORKFLOW_MENU_PREFIX.length));
   }
@@ -241,9 +241,10 @@ async function toggleOrganiseFolder(windowId?: number): Promise<void> {
 
   await notifyOnError(async () => {
     try {
+      const source = await getActiveMailFolder(windowId);
       if (confirmBeforeMoving) {
         // Classify only, then let the user confirm/adjust in a popup before anything moves.
-        const plan = await planOrganiseCurrentFolder(abortController.signal, onProgress, windowId);
+        const plan = await planOrganiseFolder(source, abortController.signal, onProgress);
         // Classification is done and the popup takes over from here, so end the "Organising…" UI NOW,
         // while the background is still active. Deferring to `finally` is unsafe: opening the popup
         // hands focus to the new window and MV3 may suspend the idle background before the deferred
@@ -261,7 +262,7 @@ async function toggleOrganiseFolder(windowId?: number): Promise<void> {
         }
       } else {
         // Classify and move automatically, in batches.
-        await organiseCurrentFolder(abortController.signal, onProgress, windowId);
+        await organiseFolder(source, abortController.signal, onProgress);
       }
     } finally {
       // Safety net for the automatic path and for any error/abort before the popup handoff.
@@ -584,7 +585,13 @@ const reportSessions = new Map<number, { messages: LlmApiRequestMessage[]; scope
  * from) via URL params — or, with `workflowReport`, with that report of the last workflow run (its
  * scope and text) to refine it.
  */
-async function openReportWindow(workflowReport?: number, windowId?: number): Promise<void> {
+async function openReportWindow({
+  workflowReport,
+  windowId,
+}: {
+  workflowReport?: number;
+  windowId?: number;
+}): Promise<void> {
   const params = new URLSearchParams();
   if (workflowReport !== undefined) {
     params.set("workflowReport", `${workflowReport}`);
@@ -824,7 +831,7 @@ browser.runtime.onMessage.addListener((message: unknown) => {
       return Promise.resolve({ ok: true });
 
     case "open-workflow-report":
-      return openReportWindow(message.index).then(() => ({ ok: true }));
+      return openReportWindow({ workflowReport: message.index }).then(() => ({ ok: true }));
 
     default:
       return false;
